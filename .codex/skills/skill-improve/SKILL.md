@@ -65,11 +65,11 @@ description: スキルのフィードバックを分析してSKILL.mdを改善�
   - `{cwd}/.claude/skills/{target}/feedback/` 配下の全 `.md` ファイル（`processed/` サブディレクトリは除く）
   - `~/.claude/skills/{target}/feedback/` 配下の全 `.md` ファイル（`processed/` サブディレクトリは除く）
 
-**auto_generated ファイルの扱い**: `auto_generated: true` フィールドを持つファイルは Stop フックによる自動収集です。`has_signals: true` のファイルには不満シグナルやSkill呼び出し後のユーザー応答が含まれるため、分析対象とします。`has_signals: false` のファイルはメタデータのみなので分析対象から除外してください。
+**auto_generated ファイルの扱い**: `auto_generated: true` フィールドを持つファイルは Stop フックによる自動収集です。ユーザー本人の発言に不満の語があるときだけ作られ（`has_signals: true`）、不満シグナルとスキル読み込み後のユーザー応答を含むため、分析対象とします。
 
 **`source: orchestrator` ファイルの扱い**: `source: orchestrator` フィールドを持つファイルは、オーケストレーターがワークフローイベント発生時（development-workflow.md 参照）にその場で記録したものです。常に `has_signals: true` を持つため実質件数にカウントします。イベント種別・根本原因が構造化されているため、分析時は優先的に扱ってください。
 
-**誤検出シグナルの扱い**: `has_signals: true` でも、「不満・やり直しシグナル」欄の中身が `<task-notification>` タグやスキル本文の断片の転記であり、実際のユーザーの不満・訂正・やり直し指示を含まない場合がある（誤検出）。この場合は実質件数に数えず、分析の根拠にもしない。誤検出と判断したファイルは `feedback/processed/`（元のファイルがあった場所がプロジェクト側なら `{cwd}/.claude/skills/{target}/feedback/processed/`、グローバル側なら `~/.claude/skills/{target}/feedback/processed/`）に移動し、次回以降のスキャン対象から除外する。移動先ディレクトリが存在しない場合は作成し、ファイル名は変更しない。
+**誤検出シグナルの扱い**: 不満の語は正規表現で検出しているため、`has_signals: true` でも「不満・やり直しシグナル」欄の中身が普通の依頼文（「直して」等）で、実際の不満・訂正・やり直し指示を含まない場合がある（誤検出）。この場合は実質件数に数えず、分析の根拠にもしない。誤検出と判断したファイルは `feedback/processed/`（元のファイルがあった場所がプロジェクト側なら `{cwd}/.claude/skills/{target}/feedback/processed/`、グローバル側なら `~/.claude/skills/{target}/feedback/processed/`）に移動し、次回以降のスキャン対象から除外する。移動先ディレクトリが存在しない場合は作成し、ファイル名は変更しない。
 
 **tracker の読み込み先**（常にグローバルに集約されている）:
 - `~/.claude/skills/_tracker/usage.jsonl`（使用頻度・コンテキスト）
