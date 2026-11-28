@@ -106,9 +106,11 @@ section_rate="$(ink256 208 "⚡ $rate_display")"
 sep="$(ink cyan "│")"
 
 # 未処理フィードバック件数セクション（has_signals: true のファイルのみカウント）
+# 処理済みは feedback/processed/ へ移される。glob が feedback/ 直下だけを拾い、
+# -r を付けないのでディレクトリにも降りないため、パス名による除外は要らない。
 fb_count=0
 if [ -d "${current_dir}/.claude/skills" ]; then
-    fb_count=$(grep -rl "has_signals: true" "${current_dir}/.claude/skills"/*/feedback/*.md 2>/dev/null | grep -v "/applied/" | wc -l | tr -d ' ')
+    fb_count=$(grep -l "has_signals: true" "${current_dir}/.claude/skills"/*/feedback/*.md 2>/dev/null | wc -l | tr -d ' ')
 fi
 if [ "$fb_count" -gt 0 ]; then
     section_fb=" ${sep} $(ink256 214 "FB:${fb_count}")"

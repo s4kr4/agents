@@ -795,20 +795,24 @@ stage_both_sides_agent_consistent() {
 # .claude/skills/* と .codex/skills/* は恒等コピーなので、インデックスの mode と
 # blob が一致していれば同期済みと断定してよい。エージェントのペアは変換が恒等
 # ではない（フロントマターの model / color / tools を落とす、~/.claude/ を
-# リポジトリルートの絶対パスへ書き換える、@名前 をバッククォート形式へ書き換える）
-# ため、byte 一致はむしろ変換を通していない証拠になる。
+# リポジトリルートの絶対パスへ書き換える）ため、byte 一致はむしろ変換を通して
+# いない証拠になる。
 #
 # 以下のフィクスチャはどれも「両側ステージ かつ mode と blob が完全一致」を作る。
 # パス族を区別せずに一致だけで同期済みと確定させる実装を検出する。
 
 # 変換で差が出る本文。Claude 側の表記形。
-agent_body_claude_form='ルールは ~/.claude/rules/sample.md を参照する。委譲先は @code-planner。'
+# @名前 の言及は変換の対象ではないので、裸の形もバッククォート内の形も両側で
+# 同じ表記になる。差はパスの書き換えだけから生じる。
+# バッククォートはコマンド置換ではなく本文の記法そのもの。
+# shellcheck disable=SC2016
+agent_body_claude_form='ルールは ~/.claude/rules/sample.md を参照する。委譲先は @code-planner。判定は `@code-safety-inspector` が行う。'
 
 # 上の変換後の形。リポジトリルートを含むのでケースごとに組み立てる。
 agent_body_codex_form() {
-    # バッククォートはコマンド置換ではなく変換後の記法そのもの。
+    # バッククォートはコマンド置換ではなく本文の記法そのもの。
     # shellcheck disable=SC2016
-    printf 'ルールは %s/.claude/rules/sample.md を参照する。委譲先は `code-planner`。' "$repo"
+    printf 'ルールは %s/.claude/rules/sample.md を参照する。委譲先は @code-planner。判定は `@code-safety-inspector` が行う。' "$repo"
 }
 
 # 両側を Claude 側の表記形のまま byte 同一にして両側ステージする。
@@ -822,7 +826,7 @@ stage_agent_pair_identical_bytes_claude_form() {
 }
 
 # 上の鏡像。両側を Codex 側の表記形のまま byte 同一にして両側ステージする。
-# Claude 側の正規形はバッククォート形式でも絶対パスでもないため、不整合になる。
+# Claude 側の正規形は絶対パスではなく ~/.claude/ の形なので、不整合になる。
 stage_agent_pair_identical_bytes_codex_form() {
     local body
     body="$(agent_body_codex_form)"
@@ -881,7 +885,7 @@ setup_agent_pair_in_sync_with_transform() {
     amend_initial_commit
 }
 
-# Codex 側へ Claude 表記の内容（extras 込み・本文は ~/.claude/ とバッククォート無し）
+# Codex 側へ Claude 表記の内容（extras 込み・本文は ~/.claude/ のまま）
 # をそのまま流し込み、Codex 側だけをステージする。Claude 側は無変更。
 # 正規方向（--from claude）の同期を走らせれば Codex 側は書き換わるので、これは
 # 実際にずれたミラーである。
@@ -893,8 +897,8 @@ stage_codex_agent_holding_claude_form() {
     git_t add .codex/skills/sample-agent/SKILL.md || fatal "add に失敗"
 }
 
-# 上の鏡像。Claude 側へ Codex 表記の内容（extras 無し・本文は絶対パスと
-# バッククォート形式）を流し込み、Claude 側だけをステージする。Codex 側は無変更。
+# 上の鏡像。Claude 側へ Codex 表記の内容（extras 無し・本文は絶対パスのまま）
+# を流し込み、Claude 側だけをステージする。Codex 側は無変更。
 # 正規方向（--from codex）の同期を走らせれば Claude 側は書き換わる。
 stage_claude_agent_holding_codex_form() {
     setup_agent_pair_in_sync_with_transform
@@ -908,6 +912,24 @@ stage_claude_agent_holding_codex_form() {
 # Codex 側の正規形は extras を持たないので、ペアは整合したままになる。
 stage_agent_claude_side_only_in_sync() {
     setup_agent_pair_in_sync_with_transform
+
+    write_agent "$repo/.claude/agents/sample-agent.md" "$agent_body_claude_form" \
+        'model: opus
+color: blue
+tools: Read, Write'
+    git_t add .claude/agents/sample-agent.md || fatal "add に失敗"
+}
+
+# パスは正しく書き換えてあるが、@名前 をバッククォート形式へ書き換えた Codex 側の
+# ミラーを初期コミットに置き、Claude 側の extras だけを変えてステージする。
+# @名前 は変換の対象ではないので、このミラーは変換規則に合っていない。
+# バッククォート内の @名前 は二重のバッククォートになった形まで再現する。
+stage_agent_claude_side_with_backticked_codex_mirror() {
+    write_agent "$repo/.claude/agents/sample-agent.md" "$agent_body_claude_form" "$agent_extras"
+    # shellcheck disable=SC2016
+    write_codex_agent_skill "$repo/.codex/skills/sample-agent/SKILL.md" \
+        "$(printf 'ルールは %s/.claude/rules/sample.md を参照する。委譲先は `code-planner`。判定は ``code-safety-inspector`` が行う。' "$repo")"
+    amend_initial_commit
 
     write_agent "$repo/.claude/agents/sample-agent.md" "$agent_body_claude_form" \
         'model: opus
@@ -2102,6 +2124,132 @@ assert_true "通常のスキルは従来どおり同期される" \
     "tree: $codex_tree"
 
 # ---------------------------------------------------------------------------
+# 同期スクリプト: エージェント本文の変換
+#
+# Claude 側の本文と Codex 側の本文の差は、~/.claude/ とリポジトリルートの絶対
+# パスの置き換えだけである。@名前 の言及は、バッククォートの内外を問わず
+# どちらの向きにも書き換えない。
+#
+# 比較はファイルの byte 単位で行う。コマンド置換で読むと末尾の改行が落ち、
+# 改行の数の違いが見えなくなる。
+# ---------------------------------------------------------------------------
+
+# assert_files_identical <label> <期待するファイル> <実際のファイル>
+# 空のファイル同士は常に一致してしまうので、両方が中身を持つことを先に確かめる。
+assert_files_identical() {
+    local label="$1" expected="$2" actual="$3"
+
+    if [ ! -s "$expected" ]; then
+        fail "$label" "期待するファイルが無いか空: $expected"
+        return
+    fi
+    if [ ! -s "$actual" ]; then
+        fail "$label" "変換結果のファイルが無いか空: $actual"
+        return
+    fi
+    if cmp -s -- "$expected" "$actual"; then
+        ok
+    else
+        fail "$label" "$(diff -- "$expected" "$actual")"
+    fi
+}
+
+# @名前 の位置（行頭・文中・括弧や句読点の隣・バッククォート内・表のセル内）と
+# 名前の種類（廃止済みの旧名 5 つと、現役の tester / implementer /
+# web-ui-verifier / code-safety-inspector）を覆う本文。
+# バッククォートはコマンド置換ではなく本文の記法そのもの。
+# shellcheck disable=SC2016
+agent_body_mentions='@code-investigator が調査し、@code-planner が計画を立てる。
+委譲先は @general-implementer・@web-api-implementer・@web-ui-implementer（旧名）。
+現役の担当は @tester、@implementer、@web-ui-verifier、@code-safety-inspector の 4 つ。
+検証は `@code-safety-inspector` が行い、計画は `@code-planner` が引き継ぐ。
+(@tester) と (`@implementer`) のように括弧に包まれた言及もある。
+
+| 役割 | 担当 |
+| ---- | ---- |
+| テスト | @tester |
+| 実装 | `@implementer` |
+| UI 検証 | @web-ui-verifier |
+| 安全性 | `@code-safety-inspector` |
+| 旧計画 | @code-planner |
+| 旧実装 | `@web-ui-implementer` |
+@code-safety-inspector'
+
+# Codex 側の記法に見える、バッククォートで囲まれた名前を含む本文。
+# shellcheck disable=SC2016
+agent_body_backticked_names='委譲先は `code-planner` と `general-implementer`。
+`code-investigator` が調査し、`code-safety-inspector` が検証する。
+
+| 役割 | 担当 |
+| ---- | ---- |
+| API | `web-api-implementer` |
+| UI | `web-ui-implementer` |
+| 安全性 | `code-safety-inspector` |
+| テスト | `tester` |
+| 実装 | `implementer` |
+| UI 検証 | `web-ui-verifier` |'
+
+start_test "Claude→Codex のエージェント変換は、本文中の @<名前> をバッククォートの内外を問わず書き換えずに残す"
+new_repo
+write_agent "$repo/.claude/agents/sample-agent.md" "$agent_body_mentions"
+expected_file="$work/expected-codex$repo_seq.md"
+write_codex_agent_skill "$expected_file" "$agent_body_mentions"
+run_isolated "$real_sync" --from claude
+assert_eq "exit 0" "0" "$run_rc"
+assert_eq "stderr は空" "" "$run_err"
+assert_files_identical "Codex 側の SKILL.md が @名前 を含む本文をそのまま持つ" \
+    "$expected_file" "$repo/.codex/skills/sample-agent/SKILL.md"
+
+start_test "Codex→Claude のエージェント変換は、本文中のバッククォートで囲まれた名前を @ 付きに書き換えない"
+new_repo
+write_agent "$repo/.claude/agents/sample-agent.md" "同期前の本文。" "$agent_extras"
+write_codex_agent_skill "$repo/.codex/skills/sample-agent/SKILL.md" "$agent_body_backticked_names"
+expected_file="$work/expected-claude$repo_seq.md"
+write_agent "$expected_file" "$agent_body_backticked_names" "$agent_extras"
+run_isolated "$real_sync" --from codex
+assert_eq "exit 0" "0" "$run_rc"
+assert_eq "stderr は空" "" "$run_err"
+assert_files_identical "Claude 側の定義がバッククォートで囲まれた名前をそのまま持つ" \
+    "$expected_file" "$repo/.claude/agents/sample-agent.md"
+
+start_test "バッククォート内の @code-safety-inspector と裸の @code-planner を含む定義は、Claude→Codex→Claude の往復で byte 単位で元に戻る"
+new_repo
+# shellcheck disable=SC2016
+roundtrip_body='検証は `@code-safety-inspector` が行い、計画は @code-planner が立てる。
+ルールは ~/.claude/rules/sample.md を参照する。'
+write_agent "$repo/.claude/agents/sample-agent.md" "$roundtrip_body" "$agent_extras"
+original_file="$work/roundtrip-original$repo_seq.md"
+cp "$repo/.claude/agents/sample-agent.md" "$original_file" || fatal "原本の退避に失敗"
+run_isolated "$real_sync" --from claude
+assert_eq "Claude→Codex が exit 0" "0" "$run_rc"
+assert_eq "Claude→Codex の stderr は空" "" "$run_err"
+assert_contains "前提: Codex 側の SKILL.md が変換で作り直されている" \
+    "$repo/.claude/rules/sample.md" "$(cat "$repo/.codex/skills/sample-agent/SKILL.md")"
+# 戻りの変換が Claude 側を作り直したことを観測できるよう、本文だけを別物に
+# 置き換えておく。フロントマターは to_claude_agent が引き継ぐので原本のまま残す。
+write_agent "$repo/.claude/agents/sample-agent.md" "往復の途中で置き換えた本文。" "$agent_extras"
+run_isolated "$real_sync" --from codex
+assert_eq "Codex→Claude が exit 0" "0" "$run_rc"
+assert_eq "Codex→Claude の stderr は空" "" "$run_err"
+assert_files_identical "往復後の Claude 側の定義が原本と byte 単位で一致する" \
+    "$original_file" "$repo/.claude/agents/sample-agent.md"
+
+start_test "Claude→Codex のエージェント変換は、本文の ~/.claude/ をリポジトリルートの絶対パスへ書き換える"
+new_repo
+# チルダは展開させたい対象ではなく、変換される前の本文の表記そのもの。
+# shellcheck disable=SC2088
+write_agent "$repo/.claude/agents/sample-agent.md" \
+    '~/.claude/rules/sample.md を読む。続けて ~/.claude/skills/tdd/SKILL.md と ~/.claude/agents/tester.md も読む。'
+expected_file="$work/expected-codex$repo_seq.md"
+write_codex_agent_skill "$expected_file" \
+    "$repo/.claude/rules/sample.md を読む。続けて $repo/.claude/skills/tdd/SKILL.md と $repo/.claude/agents/tester.md も読む。"
+run_isolated "$real_sync" --from claude
+assert_eq "exit 0" "0" "$run_rc"
+assert_eq "stderr は空" "" "$run_err"
+assert_files_identical "Codex 側の SKILL.md で ~/.claude/ がリポジトリルートの絶対パスになる" \
+    "$expected_file" "$repo/.codex/skills/sample-agent/SKILL.md"
+
+# ---------------------------------------------------------------------------
 # 既定モード: 両側ステージでも対応ペアの内容を比較する
 # ---------------------------------------------------------------------------
 
@@ -2243,7 +2391,6 @@ assert_contains "前提: Codex 側に extras が紛れ込んでいる" "model: s
 # チルダは展開させたい対象ではなく、未変換であることの目印になる文字列そのもの。
 # shellcheck disable=SC2088
 assert_contains "前提: Codex 側の本文が未変換のまま" "~/.claude/rules/sample.md" "$codex_staged"
-assert_contains "前提: Codex 側の委譲先表記が未変換のまま" "@code-planner" "$codex_staged"
 run_check
 assert_eq "exit 1" "1" "$run_rc"
 assert_eq "stderr は空" "" "$run_err"
@@ -2264,10 +2411,6 @@ claude_staged="$(git_t cat-file blob :.claude/agents/sample-agent.md)"
 assert_not_contains "前提: Claude 側から extras が失われている" "model: sonnet" "$claude_staged"
 assert_contains "前提: Claude 側の本文が絶対パスのまま" \
     "$repo/.claude/rules/sample.md" "$claude_staged"
-# バッククォートはコマンド置換ではなく Codex 側の記法そのもの。
-# shellcheck disable=SC2016
-assert_contains "前提: Claude 側の委譲先表記がバッククォート形式のまま" \
-    '`code-planner`' "$claude_staged"
 run_check
 assert_eq "exit 1" "1" "$run_rc"
 assert_eq "stderr は空" "" "$run_err"
@@ -2297,6 +2440,25 @@ assert_eq "stderr は空" "" "$run_err"
 assert_no_sync "片側ステージ・Claude 側が整合"
 assert_worktree_unchanged "片側ステージ・Claude 側が整合"
 assert_index_unchanged "片側ステージ・Claude 側が整合"
+
+start_test "既定モードは @名前 をバッククォート形式へ書き換えた Codex 側のミラーを同期済みと判定しない"
+new_repo
+stage_agent_claude_side_with_backticked_codex_mirror
+capture_before
+assert_eq "ステージされているのは Claude 側だけ" \
+    ".claude/agents/sample-agent.md" "$(git_t diff --cached --name-only)"
+codex_staged="$(git_t cat-file blob :.codex/skills/sample-agent/SKILL.md)"
+assert_contains "前提: Codex 側のパスは書き換え済み" \
+    "$repo/.claude/rules/sample.md" "$codex_staged"
+assert_not_contains "前提: Codex 側から @code-planner が失われている" "@code-planner" "$codex_staged"
+run_check
+assert_eq "exit 1" "1" "$run_rc"
+assert_eq "stderr は空" "" "$run_err"
+assert_no_sync "片側ステージ・バッククォート形式の Codex ミラー"
+assert_worktree_unchanged "片側ステージ・バッククォート形式の Codex ミラー"
+assert_index_unchanged "片側ステージ・バッククォート形式の Codex ミラー"
+assert_contains "失敗ヘッダが stdout に出る" "Skill/agent sync check failed." "$run_out"
+assert_contains "Claude 側のパスが示される" ".claude/agents/sample-agent.md" "$run_all"
 
 start_test "既定モードは整合したペアの Codex 側だけがステージされていれば exit 0 する"
 # 上の鏡像。Claude 側はステージされていないので、検証は Claude 側のインデックスの

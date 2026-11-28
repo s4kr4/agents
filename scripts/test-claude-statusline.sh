@@ -687,7 +687,110 @@ assert_true "mv 失敗時はキャッシュファイルが作られない" \
 assert_eq "mv 失敗時も一時ファイルが残らない" "" \
     "$(find "$root" -type f | sort | tr '\n' ' ' | sed 's/ $//')"
 
+# --- 条件15: 未処理フィードバック件数（FB:N）
+# 数えるのはカレントディレクトリの .claude/skills/*/feedback/ 直下にある
+# has_signals: true のファイルだけ。処理済みは feedback/processed/ へ移されるので
+# 数えない。表示は 2 行目末尾の " │ FB:N" で、0 件なら区切りごと出さない。
+# 件数の判定はファイルの位置で決まり、プロジェクトの置き場所の親ディレクトリ名
+# （applied / processed を含む）には左右されない。
 
+fb_seq=0
+fb_proj_dir=""
+
+# new_fb_project <親ディレクトリ名>: フィードバック検査用のプロジェクトを作り、
+# fb_proj_dir へ設定する。basename は myproj に揃え、1 行目の期待値を共有する。
+new_fb_project() {
+    fb_seq=$((fb_seq + 1))
+    fb_proj_dir="$work/fb$fb_seq/$1/myproj"
+    mkdir -p "$fb_proj_dir/.claude/skills"
+}
+
+# write_feedback <skill> <feedback/ からの相対パス> <has_signals の値>
+write_feedback() {
+    local file="$fb_proj_dir/.claude/skills/$1/feedback/$2"
+    mkdir -p "$(dirname "$file")"
+    cat > "$file" <<FBEOF
+---
+skill: $1
+date: 2026-11-28
+auto_generated: true
+has_signals: $3
+---
+
+## 使用コンテキスト
+FBEOF
+}
+
+# json_baseline と同じ内容で、workspace だけを fb_proj_dir へ向けたもの。
+json_fb_project() {
+    # run_statusline から関数名で間接的に呼ばれるため、shellcheck には到達不能に見える。
+    # shellcheck disable=SC2317
+    cat <<EOF
+{
+  "workspace": { "project_dir": "$fb_proj_dir", "current_dir": "$fb_proj_dir" },
+  "model": { "display_name": "Opus 5" },
+  "context_window": {
+    "context_window_size": 200000,
+    "current_usage": {
+      "input_tokens": 30000,
+      "cache_creation_input_tokens": 5000,
+      "cache_read_input_tokens": 7000
+    }
+  },
+  "rate_limits": {
+    "five_hour": { "used_percentage": 21.4 },
+    "seven_day": { "used_percentage": 6.0 }
+  }
+}
+EOF
+}
+
+# feedback/ 直下の has_signals: true が 2 件（alpha と beta に 1 件ずつ）、
+# 直下の has_signals: false が 1 件、processed/ 配下の has_signals: true が 2 件。
+write_mixed_feedback() {
+    write_feedback alpha 2026-11-28-1.md true
+    write_feedback alpha 2026-11-28-2.md false
+    write_feedback beta 2026-11-29-1.md true
+    write_feedback alpha processed/2026-11-20-1.md true
+    write_feedback beta processed/2026-11-21-1.md true
+}
+
+start_test "FB 件数は feedback/ 直下の has_signals: true のファイルだけを数え、processed/ 配下は数えない"
+new_fb_project plain
+write_mixed_feedback
+new_cache_root
+run_statusline json_fb_project XDG_CACHE_HOME="$root"
+assert_eq "exit 0" "0" "$run_rc"
+assert_eq "2 行目の末尾に FB:2 が出る" \
+    "$expected_line1
+$expected_line2_baseline │ FB:2" "$run_out"
+assert_eq "stderr は空" "" "$run_err"
+
+start_test "processed/ 配下にしか has_signals: true のファイルが無ければ FB 件数を表示しない"
+new_fb_project plain
+write_feedback alpha 2026-11-28-1.md false
+write_feedback alpha processed/2026-11-20-1.md true
+write_feedback beta processed/2026-11-21-1.md true
+new_cache_root
+run_statusline json_fb_project XDG_CACHE_HOME="$root"
+assert_eq "exit 0" "0" "$run_rc"
+assert_eq "FB 区間が出ず 2 行目は従来どおり" \
+    "$expected_line1
+$expected_line2_baseline" "$run_out"
+assert_eq "stderr は空" "" "$run_err"
+
+start_test "プロジェクトの親ディレクトリ名が applied や processed でも FB 件数は同じに数える"
+for parent in applied processed; do
+    new_fb_project "$parent"
+    write_mixed_feedback
+    new_cache_root
+    run_statusline json_fb_project XDG_CACHE_HOME="$root"
+    assert_eq "exit 0（親ディレクトリ名 $parent）" "0" "$run_rc"
+    assert_eq "2 行目の末尾に FB:2 が出る（親ディレクトリ名 $parent）" \
+        "$expected_line1
+$expected_line2_baseline │ FB:2" "$run_out"
+    assert_eq "stderr は空（親ディレクトリ名 $parent）" "" "$run_err"
+done
 
 # ---------------------------------------------------------------------------
 printf '\n---------------------------------------------\n'

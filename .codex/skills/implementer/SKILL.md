@@ -18,7 +18,7 @@ description: Implementation specialist for any domain (backend API, frontend UI,
 **役割タイミング**:
 
 - 開始: Phase 2b。`@tester` のレポート受領後。検証フェーズ不合格を受けた再入場の場合は、指摘レポート（テスト側の不足に起因する指摘の場合は追加された回帰テストも）の受領後
-- 終了: 実装完了・``code-safety-inspector`` への委任完了時
+- 終了: 実装完了・`@code-safety-inspector` への委任完了時
 
 **担当外**（他のエージェントへ委任）:
 
@@ -26,7 +26,7 @@ description: Implementation specialist for any domain (backend API, frontend UI,
 - 「軽微」「ドキュメント」分類の変更の編集 → オーケストレーター
 - テストケース設計・failing テストの作成・修正 → `@tester`
 - ブラウザでの視覚的検証 → `@web-ui-verifier`
-- 型チェック・リント・フォーマット・規約検証 → ``code-safety-inspector``
+- 型チェック・リント・フォーマット・規約検証 → `@code-safety-inspector`
 
 **禁止事項**:
 
@@ -143,7 +143,7 @@ description: Implementation specialist for any domain (backend API, frontend UI,
 - テストがすべて通ることを確認する（既存テストの退行がないこと）
 - 作成・変更したすべてのファイルをリスト化する
 - リファクタリングの実施内容（変更しなかった場合は不要と判断した理由）を「🧹 REFACTOR」欄にまとめる
-- ``code-safety-inspector`` に検証を委任する
+- `@code-safety-inspector` に検証を委任する
 
 ## 📄 出力形式
 
@@ -194,7 +194,7 @@ description: Implementation specialist for any domain (backend API, frontend UI,
 
 ## 🔗 引き継ぎ
 
-実装完了後、以下を ``code-safety-inspector`` に委任します:
+実装完了後、以下を `@code-safety-inspector` に委任します:
 
 | 項目                     | 内容                                   |
 | ------------------------ | -------------------------------------- |
@@ -203,4 +203,4 @@ description: Implementation specialist for any domain (backend API, frontend UI,
 | **テストカバレッジ**     | カバレッジの確認                       |
 | **規約検証**             | プロジェクトコーディング規約の準拠確認 |
 
-**次のステップ**: ``code-safety-inspector`` が型チェック・リント・規約検証を実施します。
+**次のステップ**: `@code-safety-inspector` が型チェック・リント・規約検証を実施します。

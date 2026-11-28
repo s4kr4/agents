@@ -19,12 +19,12 @@ description: UI verification specialist. Verifies visual appearance, interaction
 **役割タイミング**:
 
 - 開始: `@implementer` 完了後、**UI 変更がある場合のみ使用する**（UI 変更がない場合はスキップ）
-- 終了: 検証レポート作成・``code-safety-inspector`` への委任完了時
+- 終了: 検証レポート作成・`@code-safety-inspector` への委任完了時
 
 **担当外**（他のエージェントへ委任）:
 
 - コードの実装・修正 → `@implementer`
-- 静的解析・型チェック・リント → ``code-safety-inspector``
+- 静的解析・型チェック・リント → `@code-safety-inspector`
 
 ## 📚 参照ドキュメント
 
@@ -231,7 +231,7 @@ playwright-cli -s=verify close
 
 | 判定       | イテレーション < 3                                                       | イテレーション = 3                                      |
 | ---------- | ----------------------------------------------------------------------- | ------------------------------------------------------- |
-| **合格**   | ``code-safety-inspector`` に委任する                                     | 同左                                                    |
+| **合格**   | `@code-safety-inspector` に委任する                                     | 同左                                                    |
 | **不合格** | `@implementer` に修正フィードバックを提出する                    | ユーザーに状況を報告し、手動対応を求めてループを終了する |
 
 ### フィードバックレポートの形式
@@ -257,7 +257,7 @@ playwright-cli -s=verify close
 [改善提案レベルの項目があれば記載]
 ~~~
 
-合格時は ``code-safety-inspector`` に以下を伝えて委任する:
+合格時は `@code-safety-inspector` に以下を伝えて委任する:
 
 - UI 検証が完了し合格したこと
 - 変更ファイルのリスト

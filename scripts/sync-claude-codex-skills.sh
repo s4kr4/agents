@@ -64,11 +64,10 @@ to_codex_agent_skill() {
         printf 'name: %s\n' "$name"
         printf 'description: %s\n' "$description"
         printf -- '---\n\n'
-        # The replacement text contains literal backticks; shell expansion is not intended.
-        # shellcheck disable=SC2016
+        # 書き換えるのはパスだけ。@名前 などエージェント名の表記まで変えると、
+        # 往復（Claude→Codex→Claude）で本文が元に戻らなくなる。
         extract_body "$src" \
-            | sed "s#~/.claude/#$sync_repo_root/.claude/#g" \
-            | sed 's/@code-investigator/`code-investigator`/g; s/@code-planner/`code-planner`/g; s/@code-safety-inspector/`code-safety-inspector`/g; s/@general-implementer/`general-implementer`/g; s/@web-api-implementer/`web-api-implementer`/g; s/@web-ui-implementer/`web-ui-implementer`/g'
+            | sed "s#~/.claude/#$sync_repo_root/.claude/#g"
     } > "$dst"
 }
 
@@ -108,11 +107,8 @@ to_claude_agent() {
         printf -- '---\n'
         cat "$frontmatter_tmp"
         printf -- '---\n\n'
-        # The search text contains literal backticks; shell expansion is not intended.
-        # shellcheck disable=SC2016
         extract_body "$src" \
-            | sed "s#$sync_repo_root/.claude/#~/.claude/#g" \
-            | sed 's/`code-investigator`/@code-investigator/g; s/`code-planner`/@code-planner/g; s/`code-safety-inspector`/@code-safety-inspector/g; s/`general-implementer`/@general-implementer/g; s/`web-api-implementer`/@web-api-implementer/g; s/`web-ui-implementer`/@web-ui-implementer/g'
+            | sed "s#$sync_repo_root/.claude/#~/.claude/#g"
     } > "$dst"
 
     rm -f "$frontmatter_tmp"
