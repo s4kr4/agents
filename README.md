@@ -107,7 +107,6 @@ export HIKIDASHI_MCP_PATH=<clone の絶対パス>
 | 対象 | パス | 役割 |
 | --- | --- | --- |
 | SessionStart フック | `.claude/scripts/hook-session-start-philosophy.sh` | `philosophy` タグの記憶をセッション開始時に注入する（[作業方針の自動注入](#作業方針の自動注入)） |
-| Stop フック | `.claude/scripts/hook-stop-memory.sh` | セッション終了時に transcript から記憶を記録する |
 | Codex ラッパー | `scripts/codex-memory-*.sh` | codex の起動から終了までをセッションとして記録する |
 | スキル | `.claude/skills/` の `hikidashi`・`hikidashi-distill`・`hikidashi-doctor` | 日常操作・履歴からの知識抽出・診断 |
 

@@ -176,7 +176,7 @@ write_feedback() {
   local feedback_dir=$1 existing_count n filepath
   mkdir -p "$feedback_dir"
 
-  # 当日の既存ファイル数から連番を決定（applied/ サブディレクトリを除く）
+  # 当日の既存ファイル数から連番を決定（processed/ サブディレクトリを除く）
   existing_count=$(find "$feedback_dir" -maxdepth 1 -name "${today}-*.md" 2>/dev/null | wc -l)
   n=$((existing_count + 1))
 

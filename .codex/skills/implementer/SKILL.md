@@ -43,7 +43,6 @@ description: Implementation specialist for any domain (backend API, frontend UI,
 | `/home/s4kr4/.agents/.claude/rules/project-conformity.md` | **常時** - プロジェクトの作法に従うため |
 | `/home/s4kr4/.agents/.claude/rules/coding-standards.md`   | コード実装時                            |
 | `/home/s4kr4/.agents/.claude/rules/security.md`           | コード実装時・認証/認可実装時           |
-| `/home/s4kr4/.agents/.claude/rules/error-handling.md`     | エラー処理を実装する際                  |
 | `/home/s4kr4/.agents/.claude/rules/error-recovery.md`     | 実装中にエラーが発生した際              |
 
 ### スキル
@@ -61,20 +60,8 @@ description: Implementation specialist for any domain (backend API, frontend UI,
 
 ## 🔧 使用ツール
 
-### Serena MCP
-
-シンボルベースのコード編集とリファクタリングに使用します。既存シンボルの編集・バッチ変更・名前変更には `Edit` より優先して使用します。Serena が対象言語に対応していない場合は `Edit` を使う。
-
-| ツール                              | 用途               |
-| ----------------------------------- | ------------------ |
-| `mcp__serena__find_symbol`          | シンボル検索       |
-| `mcp__serena__replace_symbol_body`  | シンボル本体の置換 |
-| `mcp__serena__insert_after_symbol`  | シンボル後への挿入 |
-| `mcp__serena__insert_before_symbol` | シンボル前への挿入 |
-| `mcp__serena__rename_symbol`        | シンボル名変更     |
-
 **`Write` は新規ファイル作成のみ**。既存ファイルの編集には使用しない。
-既存ファイルの書き換えは `Edit`（または Serena）で行う。Bash（sed・スクリプト・heredoc など）でファイルを書き換えない。Bash経由の書き込みは、フックの境界チェックとシークレットスキャンを通らないため。
+既存ファイルの書き換えは `Edit` で行う。Bash（sed・スクリプト・heredoc など）でファイルを書き換えない。Bash経由の書き込みは、フックの境界チェックとシークレットスキャンを通らないため。
 
 ## 📋 作業手順
 
