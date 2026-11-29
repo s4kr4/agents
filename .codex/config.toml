@@ -2,6 +2,7 @@
 # - language/outputStyle → AGENTS.md の日本語・説明的な応答方針
 # - CLAUDE.md → プロジェクト指示のフォールバック名
 approval_policy = "on-request"
+approvals_reviewer = "auto_review"
 default_permissions = "project-edit"
 project_doc_fallback_filenames = ["CLAUDE.md"]
 project_doc_max_bytes = 65536
@@ -13,6 +14,7 @@ extends = ":workspace"
 
 [permissions.project-edit.filesystem]
 glob_scan_max_depth = 12
+# "/path/to/vault/**" = "write"
 
 [permissions.project-edit.filesystem.":workspace_roots"]
 ".git" = "write"
@@ -39,6 +41,7 @@ multi_agent = true
 network_proxy = true
 
 [tui]
+status_line = ["model-with-reasoning", "context-used", "five-hour-limit", "weekly-limit", "context-window-size", "used-tokens"]
 notifications = ["agent-turn-complete", "approval-requested"]
 notification_condition = "always"
 vim_mode_default = true
@@ -46,8 +49,22 @@ vim_mode_default = true
 [projects."/home/s4kr4/.agents"]
 trust_level = "trusted"
 
-[mcp_servers.hikidashi]
-default_tools_approval_mode = "approve"
-
-[mcp_servers.hikidashi.tools.forget]
-approval_mode = "prompt"
+# [mcp_servers.hikidashi]
+# command = "/path/to/uv"
+# args = [
+#   "run",
+#   "--locked",
+#   "--project",
+#   "/path/to/hikidashi-mcp",
+#   "/path/to/hikidashi-mcp/mcp_server.py"
+# ]
+# cwd = "/path/to/hikidashi-mcp"
+# default_tools_approval_mode = "approve"
+#
+# [mcp_servers.hikidashi.env]
+# LLM_MEMORY_LOCAL_DIR = "/path/to/hikidashi-mcp/local"
+# LLM_MEMORY_QUEUE_DIR = "/path/to/.cache/llm-memory/queue"
+# LLM_MEMORY_VAULT = "/path/to/vault"
+#
+# [mcp_servers.hikidashi.tools.forget]
+# approval_mode = "prompt"

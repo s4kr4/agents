@@ -17,11 +17,11 @@ Claude Code と Codex のグローバル設定を管理するリポジトリで�
 │   ├── skills/            # カスタムスキル定義
 │   ├── rules/             # 開発ルール・ガイドライン
 │   └── scripts/           # フック（settings.json から呼び出す）
-├── .codex/                # Codex 側の設定（.claude と相互に同期）
+├── .codex/                # Codex 側の設定
 │   ├── AGENTS.md          # Codex 向け開発ガイドライン
-│   ├── config.toml        # Codex 設定
+│   ├── config.toml        # ~/.codex/config.toml の初期設定例
 │   ├── skills/            # スキル定義（Claude 側のミラー）
-│   └── rules/             # 開発ルール・ガイドライン
+│   └── rules/             # ~/.codex/rules/ の初期設定例
 ├── .githooks/             # リポジトリ共有の Git フック（既定では無効）
 ├── plans/                 # 作業計画と経緯の記録
 ├── scripts/               # デプロイ・同期・残量表示などのスクリプトとそのテスト
@@ -38,6 +38,13 @@ make deploy
 ```
 
 `make deploy` を実行すると、`.claude/` 配下のファイルが `~/.claude/` にシンボリックリンクとして展開されます。skill は 1 つずつリンクされ、`~/.claude/skills` は実ディレクトリになるため、git 管理外のローカル skill も置けます。リポジトリから消えた skill のリンクは、次の `make deploy` で片付けられます。
+
+Codex の `config.toml` と `rules/default.rules` は初期設定例で、`make deploy` では配置しません。
+新しい端末では `~/.codex/` へ手でコピーし、端末ごとに調整します。
+リンクにしないのは、Codex が承認したコマンドやプロジェクトの信頼設定をこの2ファイルへ書き込むためです。
+
+このリポジトリは Codex の信頼済みプロジェクトなので、ここで Codex を起動すると、この2ファイルはプロジェクト層の設定としても読み込まれます。
+プロジェクト層は `~/.codex/config.toml` より優先されるため、初期設定例を変えると、このリポジトリでの Codex の挙動も変わります。
 
 Windows で Claude と Codex の skill を配置する場合は、PowerShell から次を実行します。
 
