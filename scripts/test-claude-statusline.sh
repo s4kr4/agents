@@ -792,6 +792,188 @@ $expected_line2_baseline │ FB:2" "$run_out"
     assert_eq "stderr は空（親ディレクトリ名 $parent）" "" "$run_err"
 done
 
+# --- 条件16: FB 件数は frontmatter の has_signals だけで決まる
+# frontmatter は「ファイルの 1 行目の --- 行から、次の --- 行まで」を指す。
+# 本文に has_signals: true という文字列がある（別のフィードバックの引用など）だけの
+# ファイルは数えない。各ケースには frontmatter が true の対照ファイルを 1 件置き、
+# 期待値を FB:1 にする。数える処理そのものが壊れて 0 件になった場合と、
+# 本文の引用を正しく無視した場合を見分けるため。
+
+# write_feedback_raw <skill> <feedback/ からの相対パス>: 標準入力をそのまま書き込む
+write_feedback_raw() {
+    local file="$fb_proj_dir/.claude/skills/$1/feedback/$2"
+    mkdir -p "$(dirname "$file")"
+    cat > "$file"
+}
+
+# assert_fb_line2 <label> <期待する FB 件数（0 なら FB 区間なし）>
+assert_fb_line2() {
+    local label="$1" count="$2" expected
+    if [ "$count" -eq 0 ]; then
+        expected="$expected_line1
+$expected_line2_baseline"
+    else
+        expected="$expected_line1
+$expected_line2_baseline │ FB:$count"
+    fi
+    assert_eq "exit 0（$label）" "0" "$run_rc"
+    assert_eq "$label" "$expected" "$run_out"
+    assert_eq "stderr は空（$label）" "" "$run_err"
+}
+
+start_test "frontmatter に has_signals: true の行があれば、本文に has_signals: false や --- 行があっても 1 件と数える"
+new_fb_project plain
+write_feedback_raw alpha 2026-11-29-1.md <<'FBEOF'
+---
+has_signals: true
+skill: alpha
+date: 2026-11-29
+---
+
+## 前回の判定
+
+has_signals: false
+
+---
+
+区切り線のあとの本文
+FBEOF
+new_cache_root
+run_statusline json_fb_project XDG_CACHE_HOME="$root"
+assert_fb_line2 "2 行目の末尾に FB:1 が出る" 1
+
+start_test "frontmatter の has_signals が false なら、本文に has_signals: true を含んでいても数えない"
+new_fb_project plain
+write_feedback alpha 2026-11-28-1.md true
+write_feedback_raw alpha 2026-11-29-1.md <<'FBEOF'
+---
+skill: alpha
+date: 2026-11-29
+auto_generated: true
+has_signals: false
+---
+
+## 引用
+
+前回のフィードバックは「has_signals: true」だった。
+has_signals: true
+FBEOF
+new_cache_root
+run_statusline json_fb_project XDG_CACHE_HOME="$root"
+assert_fb_line2 "対照ファイルの 1 件だけを数えて FB:1 が出る" 1
+
+start_test "frontmatter の has_signals が false なら、本文に --- で囲まれた has_signals: true のブロックがあっても数えない"
+new_fb_project plain
+write_feedback alpha 2026-11-28-1.md true
+write_feedback_raw beta 2026-11-29-1.md <<'FBEOF'
+---
+skill: beta
+date: 2026-11-29
+has_signals: false
+---
+
+## 引用したフィードバック
+
+```yaml
+---
+skill: alpha
+has_signals: true
+---
+```
+FBEOF
+new_cache_root
+run_statusline json_fb_project XDG_CACHE_HOME="$root"
+assert_fb_line2 "対照ファイルの 1 件だけを数えて FB:1 が出る" 1
+
+start_test "frontmatter に has_signals が無いファイルは、本文にだけ has_signals: true を含んでいても数えない"
+new_fb_project plain
+write_feedback alpha 2026-11-28-1.md true
+write_feedback_raw alpha 2026-11-29-1.md <<'FBEOF'
+---
+skill: alpha
+date: 2026-11-29
+---
+
+## 引用
+
+has_signals: true
+FBEOF
+new_cache_root
+run_statusline json_fb_project XDG_CACHE_HOME="$root"
+assert_fb_line2 "対照ファイルの 1 件だけを数えて FB:1 が出る" 1
+
+start_test "1 行目が --- 行でないファイルは frontmatter を持たないとみなし、has_signals: true の行があっても数えない"
+new_fb_project plain
+write_feedback alpha 2026-11-28-1.md true
+# --- 行を 1 つも持たないファイル
+write_feedback_raw alpha 2026-11-29-1.md <<'FBEOF'
+# メモ
+has_signals: true
+FBEOF
+# 1 行目が空行で、2 行目から --- で囲まれたブロックが始まるファイル
+write_feedback_raw beta 2026-11-29-2.md <<'FBEOF'
+
+---
+has_signals: true
+---
+FBEOF
+new_cache_root
+run_statusline json_fb_project XDG_CACHE_HOME="$root"
+assert_fb_line2 "対照ファイルの 1 件だけを数えて FB:1 が出る" 1
+
+start_test "空のファイルは数えず、標準エラーにも何も出さない"
+new_fb_project plain
+write_feedback alpha 2026-11-28-1.md true
+write_feedback_raw alpha 2026-11-29-1.md < /dev/null
+new_cache_root
+run_statusline json_fb_project XDG_CACHE_HOME="$root"
+assert_fb_line2 "対照ファイルの 1 件だけを数えて FB:1 が出る" 1
+
+# CRLF の行末で frontmatter が true のファイルを数えるかどうかは仕様で決めていない
+# （書き手の手動モードとオーケストレーターモードは LF で書く）。frontmatter が false のファイルは
+# CR を行末として扱うかどうかに関わらず数えないため、その方向だけを固定する。
+start_test "行末が CRLF のファイルでも、frontmatter の has_signals が false なら本文の has_signals: true を数えない"
+new_fb_project plain
+write_feedback alpha 2026-11-28-1.md true
+printf -- '---\r\nskill: alpha\r\nhas_signals: false\r\n---\r\n\r\nhas_signals: true\r\n' |
+    write_feedback_raw alpha 2026-11-29-1.md
+new_cache_root
+run_statusline json_fb_project XDG_CACHE_HOME="$root"
+assert_fb_line2 "対照ファイルの 1 件だけを数えて FB:1 が出る" 1
+
+# .discarded は不要ファイルを削除せずに無効化するときのサフィックス。
+start_test "feedback/ 直下でも拡張子が .md でないファイルは、frontmatter が true でも数えない"
+new_fb_project plain
+write_feedback alpha 2026-11-28-1.md true
+write_feedback alpha 2026-11-28-2.md.discarded true
+write_feedback alpha 2026-11-28-3.txt true
+new_cache_root
+run_statusline json_fb_project XDG_CACHE_HOME="$root"
+assert_fb_line2 "対照ファイルの 1 件だけを数えて FB:1 が出る" 1
+
+# 数えるファイルと数えないファイルを名前順で交互に並べ、前のファイルの判定が
+# 次のファイルへ持ち越されないことも確かめる。
+start_test "frontmatter が true のファイルと本文にだけ引用を持つファイルが数十件混在しても、frontmatter が true のファイルだけを数える"
+new_fb_project plain
+for i in $(seq -w 1 20); do
+    write_feedback alpha "2026-11-$i-a.md" true
+    write_feedback_raw alpha "2026-11-$i-b.md" <<'FBEOF'
+---
+skill: alpha
+has_signals: false
+---
+
+has_signals: true
+FBEOF
+    write_feedback_raw beta "2026-11-$i-c.md" <<'FBEOF'
+本文だけのファイル
+has_signals: true
+FBEOF
+done
+new_cache_root
+run_statusline json_fb_project XDG_CACHE_HOME="$root"
+assert_fb_line2 "60 件のうち frontmatter が true の 20 件を数えて FB:20 が出る" 20
+
 # ---------------------------------------------------------------------------
 printf '\n---------------------------------------------\n'
 printf 'passed: %d  failed: %d\n' "$pass_count" "$fail_count"

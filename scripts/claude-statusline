@@ -105,12 +105,31 @@ section_rate="$(ink256 208 "⚡ $rate_display")"
 # セパレーター
 sep="$(ink cyan "│")"
 
-# 未処理フィードバック件数セクション（has_signals: true のファイルのみカウント）
-# 処理済みは feedback/processed/ へ移される。glob が feedback/ 直下だけを拾い、
-# -r を付けないのでディレクトリにも降りないため、パス名による除外は要らない。
+# 未処理フィードバック件数セクション（frontmatter に has_signals: true があるファイルのみカウント）
+# frontmatter はファイル 1 行目の --- 行から次の --- 行まで。本文に引用された
+# has_signals: true は数えない。
+# 処理済みは feedback/processed/ へ移される。glob が feedback/ 直下だけを拾うため、
+# パス名による除外は要らない。
+# プロンプトごとに実行されるため、全ファイルを 1 回の awk で読む。FNR==1 で
+# ファイルごとに状態を戻し、前のファイルの判定を持ち越さない。
 fb_count=0
 if [ -d "${current_dir}/.claude/skills" ]; then
-    fb_count=$(grep -l "has_signals: true" "${current_dir}/.claude/skills"/*/feedback/*.md 2>/dev/null | wc -l | tr -d ' ')
+    fb_files=("${current_dir}/.claude/skills"/*/feedback/*.md)
+    # 一致が無いと glob が文字列のまま残るため、awk に渡さない
+    if [ -e "${fb_files[0]}" ]; then
+        fb_count=$(LC_ALL=C awk '
+            { sub(/\r$/, "") }
+            FNR == 1 { in_fm = ($0 == "---"); next }
+            !in_fm { next }
+            $0 == "---" { in_fm = 0; next }
+            $0 == "has_signals: true" { n++; in_fm = 0 }
+            END { print n + 0 }
+        ' "${fb_files[@]}" 2>/dev/null)
+    fi
+    # awk が異常終了して出力が空・非数値でも、後段の数値比較を壊さない
+    case "$fb_count" in
+        '' | *[!0-9]*) fb_count=0 ;;
+    esac
 fi
 if [ "$fb_count" -gt 0 ]; then
     section_fb=" ${sep} $(ink256 214 "FB:${fb_count}")"
