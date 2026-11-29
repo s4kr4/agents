@@ -43,7 +43,38 @@ real_sync_src="$script_dir/sync-claude-codex-skills.sh"
 bash_bin="$(command -v bash)"
 real_repo="$(git -C "$script_dir" rev-parse --show-toplevel)"
 
-work="$(cd "$(mktemp -d)" && pwd -P)"
+# 作業領域は、mktemp の終了コードと返したパスを確かめてから使い、消す trap はそのあとに張る。
+# 確かめずに進むと、mktemp が失敗したときに作業領域が空文字列や実行中のディレクトリになり、
+# 終了時の rm -rf がルート直下の相対パスや実行中のディレクトリを消すため。
+die_workdir() {
+    printf '作業領域を作れませんでした: %s\n' "$1" >&2
+    exit 1
+}
+if ! work="$(mktemp -d)"; then
+    die_workdir "mktemp -d が失敗しました（TMPDIR=${TMPDIR:-未設定}）"
+fi
+# cd "" は失敗せず実行中のディレクトリに留まるため、空文字列は解決より前に弾く。
+[ -n "$work" ] || die_workdir "mktemp が空のパスを返しました"
+work_tmp_root="$(cd -- "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P)" ||
+    die_workdir "一時ディレクトリを解決できません: ${TMPDIR:-/tmp}"
+work_real="$(cd -- "$work" 2>/dev/null && pwd -P)" ||
+    die_workdir "mktemp が返したパスを解決できません: $work"
+# 区切りの / まで含めて照合し、/tmp/a と /tmp/ab を取り違えない。TMPDIR そのものも弾く。
+case "$work_real" in
+    "$work_tmp_root"/?*) ;;
+    *) die_workdir "一時ディレクトリの配下にありません: $work_real" ;;
+esac
+work_cwd="$(pwd -P)" || die_workdir "実行中のディレクトリを解決できません"
+work_repo_root="$(cd -- "$script_dir/.." 2>/dev/null && pwd -P)" ||
+    die_workdir "リポジトリのルートを解決できません: $script_dir/.."
+# 作業領域が実行中のディレクトリやリポジトリのルートと一致するか、その上位にあれば、
+# 消したときにそれらも消えるため使わない。
+for work_keep in "$work_cwd" "$work_repo_root"; do
+    case "$work_keep/" in
+        "$work_real"/*) die_workdir "消してはいけないディレクトリと一致するか、その上位にあります: $work_real（$work_keep）" ;;
+    esac
+done
+work="$work_real"
 trap 'chmod -R u+rwX "$work" 2>/dev/null; rm -rf "$work"' EXIT
 
 pass_count=0
