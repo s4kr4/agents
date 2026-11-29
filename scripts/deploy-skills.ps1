@@ -69,33 +69,47 @@ function Deploy-Skills([string]$Source, [string]$Destination) {
 
     foreach ($skill in @(Get-ChildItem -LiteralPath $Source -Directory -Force)) {
         if (-not (Test-Path -LiteralPath (Join-Path $skill.FullName 'SKILL.md') -PathType Leaf)) { continue }
-        $link = Join-Path $Destination $skill.Name
-        $existing = Get-Entry $link
-        $backup = $null
-        if ($null -ne $existing) {
-            $target = Get-LinkTarget $existing
-            if ($null -ne $target -and (Test-SamePath $target $skill.FullName)) {
-                Write-Host "  Linked: $link -> $($skill.FullName)"
-                continue
-            }
-            $backup = Move-ToBackup $link
-        }
-        try {
-            New-Item -ItemType Junction -Path $link -Target $skill.FullName | Out-Null
-        } catch {
-            $createError = $_.Exception.Message
-            if ($null -ne $backup -and $null -eq (Get-Entry $link)) {
-                try {
-                    Move-Item -LiteralPath $backup -Destination $link
-                    Write-Host "  Restored: $backup -> $link"
-                } catch {
-                    throw "Cannot create skill junction '$link': $createError; cannot restore backup '$backup': $($_.Exception.Message)"
-                }
-            }
-            throw "Cannot create skill junction '$link' -> '$($skill.FullName)': $createError"
-        }
-        Write-Host "  Linked: $link -> $($skill.FullName)"
+        Set-Junction (Join-Path $Destination $skill.Name) $skill.FullName 'skill'
     }
+}
+
+function Set-Junction([string]$Link, [string]$Target, [string]$Kind) {
+    $existing = Get-Entry $Link
+    $backup = $null
+    if ($null -ne $existing) {
+        $current = Get-LinkTarget $existing
+        if ($null -ne $current -and (Test-SamePath $current $Target)) {
+            Write-Host "  Linked: $Link -> $Target"
+            return
+        }
+        $backup = Move-ToBackup $Link
+    }
+    try {
+        New-Item -ItemType Junction -Path $Link -Target $Target | Out-Null
+    } catch {
+        $createError = $_.Exception.Message
+        if ($null -ne $backup -and $null -eq (Get-Entry $Link)) {
+            try {
+                Move-Item -LiteralPath $backup -Destination $Link
+                Write-Host "  Restored: $backup -> $Link"
+            } catch {
+                throw "Cannot create $Kind junction '$Link': $createError; cannot restore backup '$backup': $($_.Exception.Message)"
+            }
+        }
+        throw "Cannot create $Kind junction '$Link' -> '$Target': $createError"
+    }
+    Write-Host "  Linked: $Link -> $Target"
+}
+
+function Deploy-ConfigDirectory([string]$Source, [string]$Destination) {
+    # Get-Item instead of Test-Path: Test-Path reports broken junctions as present.
+    $sourceEntry = Get-Entry $Source
+    if ($null -eq $sourceEntry -or -not $sourceEntry.PSIsContainer) {
+        Write-Host "  Skipped: $Source is not a directory"
+        return
+    }
+    New-Item -ItemType Directory -Path (Split-Path -Parent $Destination) -Force | Out-Null
+    Set-Junction $Destination $sourceEntry.FullName 'config'
 }
 
 $repository = [IO.Path]::GetFullPath($RepositoryRoot)
@@ -103,4 +117,9 @@ $homePath = [IO.Path]::GetFullPath($UserHome)
 foreach ($app in @('.claude', '.codex')) {
     Write-Host "==> Deploying $app skills..."
     Deploy-Skills (Join-Path $repository "$app/skills") (Join-Path $homePath "$app/skills")
+}
+
+Write-Host '==> Deploying .claude agents and rules...'
+foreach ($config in @('agents', 'rules')) {
+    Deploy-ConfigDirectory (Join-Path $repository ".claude/$config") (Join-Path $homePath ".claude/$config")
 }

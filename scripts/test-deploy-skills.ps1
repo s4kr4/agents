@@ -10,7 +10,9 @@ $work = Join-Path ([IO.Path]::GetTempPath()) ('deploy-skills-test-' + [guid]::Ne
 $workFull = [IO.Path]::GetFullPath($work).TrimEnd('\')
 if ($workFull.StartsWith($realRepo + '\', [StringComparison]::OrdinalIgnoreCase) -or
     $workFull.StartsWith((Join-Path $realHome '.claude\skills') + '\', [StringComparison]::OrdinalIgnoreCase) -or
-    $workFull.StartsWith((Join-Path $realHome '.codex\skills') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    $workFull.StartsWith((Join-Path $realHome '.codex\skills') + '\', [StringComparison]::OrdinalIgnoreCase) -or
+    $workFull.StartsWith((Join-Path $realHome '.claude\agents') + '\', [StringComparison]::OrdinalIgnoreCase) -or
+    $workFull.StartsWith((Join-Path $realHome '.claude\rules') + '\', [StringComparison]::OrdinalIgnoreCase)) {
     throw "FATAL: test area inside a real path: $workFull"
 }
 $failures = 0
@@ -60,6 +62,31 @@ function Assert-Link([string]$link, [string]$target) {
     Assert-True (([IO.Path]::GetFullPath($item.Target)) -eq [IO.Path]::GetFullPath($target)) "wrong target: $link"
 }
 
+function Assert-Junction([string]$link, [string]$target) {
+    Assert-Link $link $target
+    $item = Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue
+    if ($null -ne $item -and [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Assert-True ($item.LinkType -eq 'Junction') "not a junction: $link"
+    }
+}
+
+function Get-Backups([string]$path) {
+    $parent = Split-Path $path
+    $leaf = Split-Path -Leaf $path
+    if (-not (Test-Path -LiteralPath $parent)) { return @() }
+    @(Get-ChildItem -LiteralPath $parent -Force | Where-Object { $_.Name -eq "$leaf.backup" -or $_.Name -like "$leaf.backup.*" })
+}
+
+# HOME の .claude 直下は Claude Code 自身が随時書き換えるため、agents / rules とその退避先だけを比べる
+function Snapshot-ConfigEntries([string]$root) {
+    $claude = Join-Path $root '.claude'
+    @(
+        Snapshot-Entries $claude | Where-Object { $_ -match '^(agents|rules)(\.backup(\.\d+)?)?\|' }
+        Snapshot-Entries (Join-Path $claude 'agents')
+        Snapshot-Entries (Join-Path $claude 'rules')
+    )
+}
+
 function New-Fixture([string]$name) {
     $repo = Join-Path $work "$name-repo"
     $homePath = Join-Path $work "$name-home"
@@ -76,7 +103,33 @@ function New-Fixture([string]$name) {
         New-Item -ItemType Directory -Path $local -Force | Out-Null
         Set-Content -LiteralPath (Join-Path $local 'SKILL.md') -Value 'local'
     }
+    foreach ($config in @('agents', 'rules')) {
+        $dir = Join-Path $repo ".claude/$config"
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir "fixture-$config.md") -Value "repo $config"
+    }
     return @{ Repo = $repo; Home = $homePath }
+}
+
+function Invoke-DeployWithJunctionFault($fixture, [string]$leaf) {
+    $marker = Join-Path $work ('junction-fault-' + [guid]::NewGuid().ToString('N') + '.txt')
+    $savedTarget = $script:Target
+    $oldInjectedTarget = $env:DEPLOY_SKILLS_TARGET
+    $oldMarker = $env:DEPLOY_SKILLS_INJECTION_MARKER
+    $oldLeaf = $env:DEPLOY_SKILLS_INJECTION_LEAF
+    try {
+        $script:Target = $script:faultWrapper
+        $env:DEPLOY_SKILLS_TARGET = $savedTarget
+        $env:DEPLOY_SKILLS_INJECTION_MARKER = $marker
+        $env:DEPLOY_SKILLS_INJECTION_LEAF = $leaf
+        $result = Invoke-Deploy $fixture
+    } finally {
+        $script:Target = $savedTarget
+        $env:DEPLOY_SKILLS_TARGET = $oldInjectedTarget
+        $env:DEPLOY_SKILLS_INJECTION_MARKER = $oldMarker
+        $env:DEPLOY_SKILLS_INJECTION_LEAF = $oldLeaf
+    }
+    return @{ Result = $result; Marker = $marker }
 }
 
 function Invoke-Deploy($fixture) {
@@ -98,14 +151,36 @@ function Invoke-Deploy($fixture) {
 $homeBefore = @(
     Snapshot-Entries (Join-Path $realHome '.claude/skills')
     Snapshot-Entries (Join-Path $realHome '.codex/skills')
+    Snapshot-ConfigEntries $realHome
 ) -join "`n"
 $repoBefore = @(
     Snapshot-Entries (Join-Path $realRepo '.claude/skills')
     Snapshot-Entries (Join-Path $realRepo '.codex/skills')
+    Snapshot-ConfigEntries $realRepo
 ) -join "`n"
+$homeConfigBefore = @(Snapshot-ConfigEntries $realHome)
+$repoConfigBefore = @(Snapshot-ConfigEntries $realRepo)
 
 try {
+    if ($homeConfigBefore.Count -eq 0) { throw 'FATAL: real home .claude/agents and .claude/rules snapshot is empty' }
+    if ($repoConfigBefore.Count -eq 0) { throw 'FATAL: real repo .claude/agents and .claude/rules snapshot is empty' }
     New-Item -ItemType Directory -Path $work | Out-Null
+    $faultWrapper = Join-Path $work 'fail-junction.ps1'
+    # 名前が DEPLOY_SKILLS_INJECTION_LEAF と一致するジャンクションの作成だけを失敗させ、作成しようとしたパスを記録する
+    Set-Content -LiteralPath $faultWrapper -Value @'
+param($RepositoryRoot, $UserHome)
+$ErrorActionPreference = 'Stop'
+function New-Item {
+    param([string]$ItemType, [string]$Path, [string]$Name, [string]$Target, [object]$Value, [switch]$Force)
+    $full = if ($Name) { Join-Path $Path $Name } else { $Path }
+    if ($ItemType -eq 'Junction' -and (Split-Path -Leaf $full.TrimEnd('\', '/')) -eq $env:DEPLOY_SKILLS_INJECTION_LEAF) {
+        Set-Content -LiteralPath $env:DEPLOY_SKILLS_INJECTION_MARKER -Value $full
+        throw 'Injected Junction creation failure'
+    }
+    Microsoft.PowerShell.Management\New-Item @PSBoundParameters
+}
+& $env:DEPLOY_SKILLS_TARGET -RepositoryRoot $RepositoryRoot -UserHome $UserHome
+'@
     $probe = Join-Path $work 'probe.ps1'
     Set-Content -LiteralPath $probe -Value 'param($RepositoryRoot, $UserHome); if (-not (Test-Path -LiteralPath $RepositoryRoot) -or -not (Test-Path -LiteralPath $UserHome)) { exit 3 }; exit 0'
     $probeFixture = New-Fixture 'probe'
@@ -113,6 +188,11 @@ try {
     $Target = $probe
     try { Assert-True ((Invoke-Deploy $probeFixture) -eq 0) 'isolated child process did not run' }
     finally { $Target = $savedTarget }
+    $passFixture = New-Fixture 'fault-passthrough'
+    $passFault = Invoke-DeployWithJunctionFault $passFixture 'no-such-leaf'
+    Assert-True ($passFault.Result -eq 0) 'fault wrapper broke a deploy without matching junctions'
+    Assert-True (-not (Test-Path -LiteralPath $passFault.Marker)) 'fault wrapper injected a failure for a non-matching junction'
+    Assert-Link (Join-Path $passFixture.Home '.claude/skills/with space') (Join-Path $passFixture.Repo '.claude/skills/with space')
 
     Write-Host '== SKILL.md が直下にある Claude と Codex の skill だけを個別に配置する'
     $fixture = New-Fixture 'basic'
@@ -163,36 +243,9 @@ try {
     $collision = Join-Path $fixture.Home '.claude/skills/with space'
     New-Item -ItemType Directory -Path $collision | Out-Null
     Set-Content -LiteralPath (Join-Path $collision 'personal.txt') -Value 'keep-on-failure'
-    $faultWrapper = Join-Path $work 'fail-junction.ps1'
-    $faultMarker = Join-Path $work 'junction-fault-reached.txt'
-    Set-Content -LiteralPath $faultWrapper -Value @'
-param($RepositoryRoot, $UserHome)
-$ErrorActionPreference = 'Stop'
-function New-Item {
-    param([string]$ItemType, [string]$Path, [string]$Target, [switch]$Force)
-    if ($ItemType -eq 'Junction') {
-        Set-Content -LiteralPath $env:DEPLOY_SKILLS_INJECTION_MARKER -Value 'junction'
-        throw 'Injected Junction creation failure'
-    }
-    Microsoft.PowerShell.Management\New-Item @PSBoundParameters
-}
-& $env:DEPLOY_SKILLS_TARGET -RepositoryRoot $RepositoryRoot -UserHome $UserHome
-'@
-    $savedTarget = $Target
-    $oldInjectedTarget = $env:DEPLOY_SKILLS_TARGET
-    $oldMarker = $env:DEPLOY_SKILLS_INJECTION_MARKER
-    try {
-        $Target = $faultWrapper
-        $env:DEPLOY_SKILLS_TARGET = $savedTarget
-        $env:DEPLOY_SKILLS_INJECTION_MARKER = $faultMarker
-        $result = Invoke-Deploy $fixture
-    } finally {
-        $Target = $savedTarget
-        $env:DEPLOY_SKILLS_TARGET = $oldInjectedTarget
-        $env:DEPLOY_SKILLS_INJECTION_MARKER = $oldMarker
-    }
-    Assert-True (Test-Path -LiteralPath $faultMarker -PathType Leaf) 'Junction failure was not injected'
-    Assert-True ($result -ne 0) 'Junction failure did not fail deploy'
+    $fault = Invoke-DeployWithJunctionFault $fixture 'with space'
+    Assert-True (Test-Path -LiteralPath $fault.Marker -PathType Leaf) 'Junction failure was not injected'
+    Assert-True ($fault.Result -ne 0) 'Junction failure did not fail deploy'
     $entry = Get-Item -LiteralPath $collision -Force -ErrorAction SilentlyContinue
     Assert-True ($null -ne $entry) 'original skill path was not restored'
     if ($null -ne $entry) {
@@ -285,14 +338,214 @@ function New-Item {
     }
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $oldBackup 'with space'))) 'new backup was nested in existing backup'
     Assert-True ($oldBefore -eq (Snapshot-Tree $oldBackup)) 'existing backup changed'
+
+    $configs = @('agents', 'rules')
+
+    Write-Host '== リポジトリの .claude/agents と .claude/rules は、HOME の .claude/agents と .claude/rules にディレクトリごとジャンクションとして配置される'
+    # HOME の .claude がある場合と、.claude が無くリポジトリ側に skills も無い（skill の配置が親を作らない）場合
+    $fixture = New-Fixture 'config-fresh'
+    $noParent = New-Fixture 'config-no-parent'
+    Move-Item -LiteralPath (Join-Path $noParent.Home '.claude') -Destination (Join-Path $noParent.Home 'claude-moved')
+    Move-Item -LiteralPath (Join-Path $noParent.Repo '.claude/skills') -Destination (Join-Path $noParent.Repo '.claude/skills.old')
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $noParent.Home '.claude'))) 'no-parent fixture still has .claude'
+    foreach ($case in @(@{ Fixture = $fixture; Label = 'with .claude' }, @{ Fixture = $noParent; Label = 'without .claude' })) {
+        $result = Invoke-Deploy $case.Fixture
+        Assert-True ($result -eq 0) "config deploy failed: $($case.Label)"
+        foreach ($config in $configs) {
+            $dest = Join-Path $case.Fixture.Home ".claude/$config"
+            Assert-Junction $dest (Join-Path $case.Fixture.Repo ".claude/$config")
+            $viaLink = Join-Path $dest "fixture-$config.md"
+            Assert-True (Test-Path -LiteralPath $viaLink -PathType Leaf) "repo $config content not reachable via link: $($case.Label)"
+            if (Test-Path -LiteralPath $viaLink -PathType Leaf) {
+                Assert-True ((Get-Content -LiteralPath $viaLink -Raw).Trim() -eq "repo $config") "repo $config content differs via link: $($case.Label)"
+            }
+            Assert-True ((Get-Backups $dest).Count -eq 0) "backup created for absent ${config}: $($case.Label)"
+        }
+    }
+    $parent = Get-Item -LiteralPath (Join-Path $noParent.Home '.claude') -Force -ErrorAction SilentlyContinue
+    Assert-True ($null -ne $parent -and $parent.PSIsContainer -and -not [bool]($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'HOME .claude was not created as a real directory'
+
+    Write-Host '== 再実行しても、正しいジャンクションはそのまま保持され、.backup は作られない'
+    $before = @(Snapshot-ConfigEntries $fixture.Home) -join "`n"
+    Assert-True ($before -like '*agents|*' -and $before -like '*rules|*') 'config snapshot before rerun is empty'
+    $result = Invoke-Deploy $fixture
+    Assert-True ($result -eq 0) 'config rerun failed'
+    Assert-True ($before -eq (@(Snapshot-ConfigEntries $fixture.Home) -join "`n")) 'config rerun changed entries'
+    foreach ($config in $configs) {
+        $dest = Join-Path $fixture.Home ".claude/$config"
+        Assert-Junction $dest (Join-Path $fixture.Repo ".claude/$config")
+        Assert-True ((Get-Backups $dest).Count -eq 0) "rerun created a backup for $config"
+    }
+
+    Write-Host '== HOME 側が実ディレクトリのとき、agents.backup（rules も同様）へ中身ごと退避してからジャンクションを配置する。退避先に元のファイルと内容が残る'
+    $fixture = New-Fixture 'config-real-dir'
+    foreach ($config in $configs) {
+        $dest = Join-Path $fixture.Home ".claude/$config"
+        New-Item -ItemType Directory -Path $dest | Out-Null
+        Set-Content -LiteralPath (Join-Path $dest 'personal.md') -Value "keep $config"
+    }
+    $repoTreeBefore = @($configs | ForEach-Object { Snapshot-Tree (Join-Path $fixture.Repo ".claude/$_") }) -join "`n"
+    $result = Invoke-Deploy $fixture
+    Assert-True ($result -eq 0) 'config deploy failed over real directories'
+    foreach ($config in $configs) {
+        $dest = Join-Path $fixture.Home ".claude/$config"
+        Assert-Junction $dest (Join-Path $fixture.Repo ".claude/$config")
+        $backup = Get-Item -LiteralPath "$dest.backup" -Force -ErrorAction SilentlyContinue
+        Assert-True ($null -ne $backup -and $backup.PSIsContainer -and -not [bool]($backup.Attributes -band [IO.FileAttributes]::ReparsePoint)) "$config.backup is not the original real directory"
+        $kept = Join-Path "$dest.backup" 'personal.md'
+        Assert-True (Test-Path -LiteralPath $kept -PathType Leaf) "$config.backup lost its file"
+        if (Test-Path -LiteralPath $kept -PathType Leaf) {
+            Assert-True ((Get-Content -LiteralPath $kept -Raw).Trim() -eq "keep $config") "$config.backup content changed"
+        }
+    }
+    Assert-True ($repoTreeBefore -eq (@($configs | ForEach-Object { Snapshot-Tree (Join-Path $fixture.Repo ".claude/$_") }) -join "`n")) 'repository agents/rules changed'
+
+    Write-Host '== HOME 側が別の場所を指すジャンクションのとき、そのリンク自体を退避してから正しいジャンクションを配置し、元のリンク先の中身は変更されない'
+    $fixture = New-Fixture 'config-other-link'
+    $others = @{}
+    foreach ($config in $configs) {
+        $other = Join-Path $work "config-other-link-target-$config"
+        Assert-Isolated $other $fixture.Repo
+        New-Item -ItemType Directory -Path $other | Out-Null
+        Set-Content -LiteralPath (Join-Path $other 'other.md') -Value "other $config"
+        New-Item -ItemType Junction -Path (Join-Path $fixture.Home ".claude/$config") -Target $other | Out-Null
+        $others[$config] = @{ Path = $other; Before = (Snapshot-Tree $other) }
+        Assert-True ($others[$config].Before -like '*other.md*') "other link target fixture is empty: $config"
+    }
+    $result = Invoke-Deploy $fixture
+    Assert-True ($result -eq 0) 'config deploy failed over other junctions'
+    foreach ($config in $configs) {
+        $dest = Join-Path $fixture.Home ".claude/$config"
+        Assert-Junction $dest (Join-Path $fixture.Repo ".claude/$config")
+        Assert-Link "$dest.backup" $others[$config].Path
+        Assert-True ($others[$config].Before -eq (Snapshot-Tree $others[$config].Path)) "other link target changed: $config"
+    }
+
+    Write-Host '== HOME 側が壊れたジャンクションのとき、そのリンク自体を退避してから正しいジャンクションを配置する'
+    $fixture = New-Fixture 'config-broken-link'
+    $missingTargets = @{}
+    foreach ($config in $configs) {
+        $gone = Join-Path $work "config-broken-link-target-$config"
+        Assert-Isolated $gone $fixture.Repo
+        New-Item -ItemType Directory -Path $gone | Out-Null
+        New-Item -ItemType Junction -Path (Join-Path $fixture.Home ".claude/$config") -Target $gone | Out-Null
+        Move-Item -LiteralPath $gone -Destination "$gone.discarded"
+        $missingTargets[$config] = $gone
+        Assert-True (-not (Test-Path -LiteralPath $gone)) "broken junction target still exists: $config"
+        Assert-True ($null -ne (Get-Item -LiteralPath (Join-Path $fixture.Home ".claude/$config") -Force -ErrorAction SilentlyContinue)) "broken junction fixture is missing: $config"
+    }
+    $result = Invoke-Deploy $fixture
+    Assert-True ($result -eq 0) 'config deploy failed over broken junctions'
+    foreach ($config in $configs) {
+        $dest = Join-Path $fixture.Home ".claude/$config"
+        Assert-Junction $dest (Join-Path $fixture.Repo ".claude/$config")
+        Assert-Link "$dest.backup" $missingTargets[$config]
+    }
+
+    Write-Host '== HOME 側が通常ファイルのとき、そのファイルを退避してからジャンクションを配置する'
+    $fixture = New-Fixture 'config-file'
+    foreach ($config in $configs) {
+        Set-Content -LiteralPath (Join-Path $fixture.Home ".claude/$config") -Value "file $config"
+    }
+    $result = Invoke-Deploy $fixture
+    Assert-True ($result -eq 0) 'config deploy failed over files'
+    foreach ($config in $configs) {
+        $dest = Join-Path $fixture.Home ".claude/$config"
+        Assert-Junction $dest (Join-Path $fixture.Repo ".claude/$config")
+        Assert-True (Test-Path -LiteralPath "$dest.backup" -PathType Leaf) "$config file was not backed up"
+        if (Test-Path -LiteralPath "$dest.backup" -PathType Leaf) {
+            Assert-True ((Get-Content -LiteralPath "$dest.backup" -Raw).Trim() -eq "file $config") "$config file backup content changed"
+        }
+    }
+
+    Write-Host '== 退避先 .backup が既にあるとき、新しい退避は .backup.1 に入り、既存の .backup は変わらない'
+    $fixture = New-Fixture 'config-backup-exists'
+    $oldBackups = @{}
+    foreach ($config in $configs) {
+        $dest = Join-Path $fixture.Home ".claude/$config"
+        New-Item -ItemType Directory -Path $dest | Out-Null
+        Set-Content -LiteralPath (Join-Path $dest 'current.md') -Value "current $config"
+        New-Item -ItemType Directory -Path "$dest.backup" | Out-Null
+        Set-Content -LiteralPath (Join-Path "$dest.backup" 'previous.md') -Value "previous $config"
+        $oldBackups[$config] = Snapshot-Tree "$dest.backup"
+        Assert-True ($oldBackups[$config] -like '*previous.md*') "existing $config backup fixture is empty"
+    }
+    $result = Invoke-Deploy $fixture
+    Assert-True ($result -eq 0) 'config deploy failed with existing backup'
+    foreach ($config in $configs) {
+        $dest = Join-Path $fixture.Home ".claude/$config"
+        Assert-Junction $dest (Join-Path $fixture.Repo ".claude/$config")
+        $newCurrent = Join-Path "$dest.backup.1" 'current.md'
+        Assert-True (Test-Path -LiteralPath $newCurrent -PathType Leaf) "new $config backup is not in .backup.1"
+        if (Test-Path -LiteralPath $newCurrent -PathType Leaf) {
+            Assert-True ((Get-Content -LiteralPath $newCurrent -Raw).Trim() -eq "current $config") "new $config backup content changed"
+        }
+        Assert-True ($oldBackups[$config] -eq (Snapshot-Tree "$dest.backup")) "existing $config backup changed"
+    }
+
+    Write-Host '== ジャンクション作成に失敗したとき、退避した元の agents ディレクトリが元のパス・内容のまま復元され、デプロイは非 0 で終了する'
+    $fixture = New-Fixture 'config-failure'
+    $dest = Join-Path $fixture.Home '.claude/agents'
+    New-Item -ItemType Directory -Path $dest | Out-Null
+    Set-Content -LiteralPath (Join-Path $dest 'personal.md') -Value 'keep-agents-on-failure'
+    $fault = Invoke-DeployWithJunctionFault $fixture 'agents'
+    Assert-True (Test-Path -LiteralPath $fault.Marker -PathType Leaf) 'agents Junction failure was not injected'
+    if (Test-Path -LiteralPath $fault.Marker -PathType Leaf) {
+        $attempted = (Get-Content -LiteralPath $fault.Marker -Raw).Trim()
+        Assert-True ([IO.Path]::GetFullPath($attempted).TrimEnd('\') -eq [IO.Path]::GetFullPath($dest).TrimEnd('\')) "injected failure hit another path: $attempted"
+    }
+    Assert-True ($fault.Result -ne 0) 'agents Junction failure did not fail deploy'
+    $entry = Get-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+    Assert-True ($null -ne $entry) 'original agents path was not restored'
+    if ($null -ne $entry) {
+        Assert-True ($entry.PSIsContainer -and -not [bool]($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'restored agents is not the original real directory'
+    }
+    $personal = Join-Path $dest 'personal.md'
+    Assert-True (Test-Path -LiteralPath $personal -PathType Leaf) 'original agents content was not restored'
+    if (Test-Path -LiteralPath $personal -PathType Leaf) {
+        Assert-True ((Get-Content -LiteralPath $personal -Raw).Trim() -eq 'keep-agents-on-failure') 'restored agents content changed'
+    }
+
+    Write-Host '== リポジトリに .claude/agents（または rules）が無いとき、HOME 側の既存エントリは変更されず、デプロイは成功する'
+    # agents が無い側は HOME に実ディレクトリ、rules が無い側は HOME に外部を指すジャンクションを置く
+    $noAgents = New-Fixture 'config-missing-agents'
+    Move-Item -LiteralPath (Join-Path $noAgents.Repo '.claude/agents') -Destination (Join-Path $noAgents.Repo '.claude/agents.old')
+    $homeAgents = Join-Path $noAgents.Home '.claude/agents'
+    New-Item -ItemType Directory -Path $homeAgents | Out-Null
+    Set-Content -LiteralPath (Join-Path $homeAgents 'personal.md') -Value 'local agents'
+    $noRules = New-Fixture 'config-missing-rules'
+    Move-Item -LiteralPath (Join-Path $noRules.Repo '.claude/rules') -Destination (Join-Path $noRules.Repo '.claude/rules.old')
+    $homeRules = Join-Path $noRules.Home '.claude/rules'
+    $rulesTarget = Join-Path $work 'config-missing-rules-target'
+    Assert-Isolated $rulesTarget $noRules.Repo
+    New-Item -ItemType Directory -Path $rulesTarget | Out-Null
+    Set-Content -LiteralPath (Join-Path $rulesTarget 'personal.md') -Value 'local rules'
+    New-Item -ItemType Junction -Path $homeRules -Target $rulesTarget | Out-Null
+    foreach ($case in @(
+        @{ Fixture = $noAgents; Missing = 'agents'; Present = 'rules' }
+        @{ Fixture = $noRules; Missing = 'rules'; Present = 'agents' }
+    )) {
+        $missingDest = Join-Path $case.Fixture.Home ".claude/$($case.Missing)"
+        $entriesBefore = @(Snapshot-ConfigEntries $case.Fixture.Home | Where-Object { $_ -like "$($case.Missing)|*" -or $_ -like "$($case.Missing).backup*" }) -join "`n"
+        $treeBefore = Snapshot-Tree $missingDest
+        Assert-True ($entriesBefore -ne '' -and $treeBefore -like '*personal.md*') "missing-$($case.Missing) fixture is empty"
+        $result = Invoke-Deploy $case.Fixture
+        Assert-True ($result -eq 0) "deploy failed without repository $($case.Missing)"
+        $entriesAfter = @(Snapshot-ConfigEntries $case.Fixture.Home | Where-Object { $_ -like "$($case.Missing)|*" -or $_ -like "$($case.Missing).backup*" }) -join "`n"
+        Assert-True ($entriesBefore -eq $entriesAfter) "HOME $($case.Missing) entry changed without repository source"
+        Assert-True ($treeBefore -eq (Snapshot-Tree $missingDest)) "HOME $($case.Missing) content changed without repository source"
+        Assert-Junction (Join-Path $case.Fixture.Home ".claude/$($case.Present)") (Join-Path $case.Fixture.Repo ".claude/$($case.Present)")
+    }
 } finally {
     $homeAfter = @(
         Snapshot-Entries (Join-Path $realHome '.claude/skills')
         Snapshot-Entries (Join-Path $realHome '.codex/skills')
+        Snapshot-ConfigEntries $realHome
     ) -join "`n"
     $repoAfter = @(
         Snapshot-Entries (Join-Path $realRepo '.claude/skills')
         Snapshot-Entries (Join-Path $realRepo '.codex/skills')
+        Snapshot-ConfigEntries $realRepo
     ) -join "`n"
     Assert-True ($homeBefore -eq $homeAfter) 'real home entries changed'
     Assert-True ($repoBefore -eq $repoAfter) 'real repo entries changed'
