@@ -7,17 +7,9 @@ timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 session_id=$(printf '%s' "$input" | jq -r '.session_id // empty')
 cwd=$(printf '%s' "$input" | jq -r '.cwd // ""')
 
-# デバッグログも記録と同じ場所へ書く。スクリプトの位置から辿るとリポジトリの
-# skills 配下になり、~/.claude/skills が実ディレクトリの構成では記録と別の場所に分かれるため。
+# 記録先は HOME から辿る。スクリプトの位置から辿るとリポジトリの skills 配下になり、
+# ~/.claude/skills が実ディレクトリの構成では他の記録と別の場所に分かれるため。
 tracker_dir="${HOME}/.claude/skills/_tracker"
-mkdir -p "$tracker_dir"
-
-# デバッグログ
-printf '%s called: keys=%s transcript_path=%s\n' \
-  "$timestamp" \
-  "$(printf '%s' "$input" | jq -r 'keys | join(",")' 2>/dev/null)" \
-  "$(printf '%s' "$input" | jq -r '.transcript_path // "(none)"' 2>/dev/null)" \
-  >> "$tracker_dir/debug-stop.log"
 
 transcript_path=$(printf '%s' "$input" | jq -r '.transcript_path // empty')
 if [ -z "$transcript_path" ] || [ ! -f "$transcript_path" ]; then
@@ -64,6 +56,7 @@ insights_json=$(printf '%s' "$last_assistant_text" | awk '
 count=$(printf '%s' "$insights_json" | jq 'length') || exit 0
 [ "$count" -eq 0 ] && exit 0
 
+mkdir -p "$tracker_dir"
 jq -nc \
   --arg ts "$timestamp" \
   --arg sid "$session_id" \

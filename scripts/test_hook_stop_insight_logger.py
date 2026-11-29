@@ -231,68 +231,33 @@ class HookStopInsightLoggerTestBase(unittest.TestCase):
             ],
         )
 
-    def debug_lines(self) -> list[str]:
-        self.assertTrue(self.debug_log.is_file(), f"missing debug log: {self.debug_log}")
-        return self.debug_log.read_text(encoding="utf-8").splitlines()
-
-
-class TestDebugLogLocation(HookStopInsightLoggerTestBase):
-    def test_debug_log_is_written_under_home_tracker_when_payload_has_no_transcript(self) -> None:
-        # Act
-        run = self.run_hook(self.payload())
-
-        # Assert
-        self.assert_finished_silently(run)
-        lines = self.debug_lines()
-        self.assertEqual(len(lines), 1, lines)
-        self.assertRegex(
-            lines[0],
-            r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z called: keys=cwd,session_id "
-            r"transcript_path=\(none\)$",
+    def assert_no_debug_log(self) -> None:
+        self.assertFalse(
+            os.path.lexists(self.debug_log),
+            f"debug log was written: {self.debug_log}",
         )
 
-    def test_nothing_is_created_beside_the_hook_when_payload_has_no_transcript(self) -> None:
-        # Act
-        run = self.run_hook(self.payload())
+    def assert_tracker_holds_only(self, names: list[str]) -> None:
+        """tracker 配下のエントリが names の通常ファイルだけであること。
 
-        # Assert
-        self.assert_finished_silently(run)
-        self.assert_nothing_written_beside_the_hook()
+        names が空のときは、tracker ディレクトリが無いことも空であることも許す。
+        """
+        actual = entry_names(self.tracker)
+        expected = [(name, stat.S_IFREG) for name in sorted(names)]
+        if not names and actual is None:
+            return
+        self.assertEqual(actual, expected, f"entries under {self.tracker}")
 
-    def test_debug_log_is_appended_on_each_invocation(self) -> None:
-        # Act
-        first = self.run_hook(self.payload())
-        second = self.run_hook(self.payload(transcript_path=str(self.root / "missing.jsonl")))
+    def insight_records(self) -> list[dict[str, object]]:
+        self.assertTrue(self.insights_log.is_file(), f"missing: {self.insights_log}")
+        return [
+            json.loads(line)
+            for line in self.insights_log.read_text(encoding="utf-8").splitlines()
+        ]
 
-        # Assert
-        self.assert_finished_silently(first)
-        self.assert_finished_silently(second)
-        lines = self.debug_lines()
-        self.assertEqual(len(lines), 2, lines)
-        self.assertTrue(lines[0].endswith("transcript_path=(none)"), lines[0])
-        self.assertTrue(
-            lines[1].endswith(f"transcript_path={self.root / 'missing.jsonl'}"), lines[1]
-        )
+    # -- transcripts -------------------------------------------------------
 
-    def test_existing_debug_log_under_home_is_kept_and_appended(self) -> None:
-        # Arrange: 手で残した過去のログ（CRLF・末尾改行あり）を保持したまま追記する
-        self.tracker.mkdir(parents=True)
-        previous = b"old line from another run\r\n"
-        self.debug_log.write_bytes(previous)
-
-        # Act
-        run = self.run_hook(self.payload())
-
-        # Assert
-        self.assert_finished_silently(run)
-        content = self.debug_log.read_bytes()
-        self.assertTrue(content.startswith(previous), content)
-        self.assertEqual(content[len(previous):].count(b"\n"), 1, content)
-
-
-class TestInsightRecording(HookStopInsightLoggerTestBase):
-    def setUp(self) -> None:
-        super().setUp()
+    def write_transcript_with_insight(self) -> None:
         self.write_transcript(
             [
                 transcript_line("user", "質問"),
@@ -304,37 +269,169 @@ class TestInsightRecording(HookStopInsightLoggerTestBase):
             ]
         )
 
-    def test_insight_is_recorded_under_home_tracker(self) -> None:
+    def write_transcript_without_insight(self) -> None:
+        self.write_transcript(
+            [
+                transcript_line("user", "質問"),
+                transcript_line("assistant", "Insight ブロックの無い応答", as_blocks=True),
+            ]
+        )
+
+
+class TestDebugLogIsNotWritten(HookStopInsightLoggerTestBase):
+    """フックはどの入力に対しても debug-stop.log を作らない。"""
+
+    def test_no_debug_log_when_payload_has_no_transcript(self) -> None:
+        """transcript_path の無い入力では、debug-stop.log を作らず tracker に何も書かない。"""
+        # Act
+        run = self.run_hook(self.payload())
+
+        # Assert
+        self.assert_finished_silently(run)
+        self.assert_no_debug_log()
+        self.assert_tracker_holds_only([])
+
+    def test_no_debug_log_when_transcript_path_does_not_exist(self) -> None:
+        """transcript_path が存在しないファイルを指すとき、debug-stop.log を作らず tracker に何も書かない。"""
+        # Act
+        run = self.run_hook(
+            self.payload(transcript_path=str(self.root / "missing.jsonl"))
+        )
+
+        # Assert
+        self.assert_finished_silently(run)
+        self.assert_no_debug_log()
+        self.assert_tracker_holds_only([])
+
+    def test_no_debug_log_when_transcript_has_no_insight(self) -> None:
+        """Insight を含まない transcript では、debug-stop.log を作らず tracker に何も書かない。"""
+        # Arrange
+        self.write_transcript_without_insight()
+
         # Act
         run = self.run_hook(self.payload(transcript_path=str(self.transcript)))
 
         # Assert
         self.assert_finished_silently(run)
-        records = [
-            json.loads(line)
-            for line in self.insights_log.read_text(encoding="utf-8").splitlines()
+        self.assert_no_debug_log()
+        self.assert_tracker_holds_only([])
+
+    def test_no_debug_log_when_insight_is_recorded(self) -> None:
+        """Insight を記録したときも、debug-stop.log は作らない。"""
+        # Arrange
+        self.write_transcript_with_insight()
+
+        # Act
+        run = self.run_hook(self.payload(transcript_path=str(self.transcript)))
+
+        # Assert
+        self.assert_finished_silently(run)
+        self.assert_no_debug_log()
+
+    def test_no_debug_log_after_repeated_invocations(self) -> None:
+        """Insight の有無が異なる呼び出しを繰り返しても、tracker には insights.jsonl だけが残る。"""
+        # Arrange
+        self.write_transcript_with_insight()
+        with_insight = self.payload(transcript_path=str(self.transcript))
+
+        # Act
+        runs = [
+            self.run_hook(self.payload()),
+            self.run_hook(with_insight),
+            self.run_hook(self.payload(transcript_path=str(self.root / "missing.jsonl"))),
+            self.run_hook(with_insight),
         ]
+
+        # Assert
+        for run in runs:
+            self.assert_finished_silently(run)
+        self.assert_no_debug_log()
+        self.assert_tracker_holds_only(["insights.jsonl"])
+        self.assertEqual(len(self.insight_records()), 2)
+
+    def test_nothing_is_created_beside_the_hook_when_payload_has_no_transcript(self) -> None:
+        """transcript_path の無い入力では、フック本体の隣に何も作らない。"""
+        # Act
+        run = self.run_hook(self.payload())
+
+        # Assert
+        self.assert_finished_silently(run)
+        self.assert_nothing_written_beside_the_hook()
+
+
+class TestExistingDebugLogIsLeftAlone(HookStopInsightLoggerTestBase):
+    """過去の版が残した debug-stop.log には触れない。"""
+
+    # 手で編集された過去のログを模す: CRLF・末尾改行なし・UTF-8 として不正なバイトを含む。
+    PREVIOUS_CONTENT = b"old line from another run\r\npartial line \xff\xfe without newline"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.tracker.mkdir(parents=True)
+        self.debug_log.write_bytes(self.PREVIOUS_CONTENT)
+
+    def assert_debug_log_unchanged(self) -> None:
+        self.assertTrue(self.debug_log.is_file(), f"missing: {self.debug_log}")
+        self.assertEqual(self.debug_log.read_bytes(), self.PREVIOUS_CONTENT)
+        self.assertEqual(self.debug_log.stat().st_size, len(self.PREVIOUS_CONTENT))
+
+    def test_existing_debug_log_is_unchanged_when_payload_has_no_transcript(self) -> None:
+        """既存の debug-stop.log があっても、transcript_path の無い入力ではその中身とサイズを変えない。"""
+        # Act
+        run = self.run_hook(self.payload())
+
+        # Assert
+        self.assert_finished_silently(run)
+        self.assert_debug_log_unchanged()
+        self.assert_tracker_holds_only(["debug-stop.log"])
+
+    def test_existing_debug_log_is_unchanged_when_insight_is_recorded(self) -> None:
+        """既存の debug-stop.log があっても、Insight を記録するときにその中身とサイズを変えない。"""
+        # Arrange
+        self.write_transcript_with_insight()
+
+        # Act
+        run = self.run_hook(self.payload(transcript_path=str(self.transcript)))
+
+        # Assert
+        self.assert_finished_silently(run)
+        self.assert_debug_log_unchanged()
+        self.assert_tracker_holds_only(["debug-stop.log", "insights.jsonl"])
+        self.assertEqual(len(self.insight_records()), 1)
+
+
+class TestInsightRecording(HookStopInsightLoggerTestBase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_transcript_with_insight()
+
+    def test_insight_is_recorded_under_home_tracker(self) -> None:
+        """Insight を含む transcript では、session_id・cwd・insights を insights.jsonl に 1 行で記録する。"""
+        # Act
+        run = self.run_hook(self.payload(transcript_path=str(self.transcript)))
+
+        # Assert
+        self.assert_finished_silently(run)
+        records = self.insight_records()
         self.assertEqual(len(records), 1, records)
         self.assertEqual(records[0]["session_id"], SESSION_ID)
         self.assertEqual(records[0]["cwd"], str(self.workdir))
         self.assertEqual(records[0]["insights"], ["記録すべき知見"])
 
-    def test_insight_and_debug_log_share_the_home_tracker_directory(self) -> None:
+    def test_tracker_directory_holds_only_insights_log(self) -> None:
+        """Insight を含む transcript を渡したとき、tracker ディレクトリには insights.jsonl だけが作られる。"""
         # Act
         run = self.run_hook(self.payload(transcript_path=str(self.transcript)))
 
         # Assert
         self.assert_finished_silently(run)
-        self.assertEqual(
-            entry_names(self.tracker),
-            [("debug-stop.log", stat.S_IFREG), ("insights.jsonl", stat.S_IFREG)],
-        )
-        self.assertEqual(len(self.debug_lines()), 1)
+        self.assert_tracker_holds_only(["insights.jsonl"])
         self.assert_nothing_written_beside_the_hook()
 
 
 class TestHarness(unittest.TestCase):
     def test_entry_names_detects_a_directory_that_did_not_exist_before(self) -> None:
+        """entry_names は、存在しなかったディレクトリには None を、作られた後は中身を返す。"""
         with tempfile.TemporaryDirectory() as tmp:
             created = Path(tmp) / "skills" / "_tracker"
 
