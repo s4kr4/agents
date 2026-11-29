@@ -48,6 +48,7 @@ description: 作業中に得た知見をスキルとして保存・既存スキ�
 1. 対象スキルの `SKILL.md` を読み込む
 2. 知見をどのセクションに追加すべきか判断する
 3. 対象スキルの SKILL.md を直接編集して知見を追加する（`/skill-improve` を経由せずに直接追記してよい）
+4. 対象が `~/.agents` で管理するスキルなら、`make -C ~/.agents sync-skills-claude` で Codex 側のミラーへ反映する。反映しないと、Codex は古い内容を読み続ける
 
 追記する形式の例：
 
@@ -109,7 +110,8 @@ description: [一行説明]
 [例外・制限・気をつけること（あれば）]
 ~~~
 
-3. `make -C ~/.agents deploy` を実行し、作成した skill を `~/.claude/skills/[スキル名]` へリンクする。deploy は skill 単位でリンクを張るため、実行するまで新しい skill は読み込まれない
+3. `make -C ~/.agents sync-skills-claude` で Codex 側のミラー（`.codex/skills/[スキル名]`）を作る
+4. `make -C ~/.agents deploy` を実行し、作成した skill を `~/.claude/skills/` と `~/.codex/skills/` へリンクする。deploy は skill 単位でリンクを張るため、実行するまで新しい skill は読み込まれない
 
 ### Step 4: 保存の確認
 

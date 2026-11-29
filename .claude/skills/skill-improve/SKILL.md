@@ -12,7 +12,7 @@ description: スキルのフィードバックを分析してSKILL.mdを改善�
 | モード | トリガー | 動作 |
 |--------|----------|------|
 | 自動スキャン | `$ARGUMENTS` 未指定 | 全スキルをスキャンし、フィードバックのあるスキルを自動検出・一括改善 |
-| 指定スキル | `$ARGUMENTS` にスキル名指定 | 指定スキルのみ改善（従来動作） |
+| 指定スキル | `$ARGUMENTS` にスキル名指定 | 指定スキルのみ改善 |
 
 ## 手順
 
@@ -25,7 +25,6 @@ description: スキルのフィードバックを分析してSKILL.mdを改善�
 1. `{cwd}/.claude/skills/*/feedback/` と `~/.claude/skills/*/feedback/` の両方を走査し、`processed/` を除く `.md` ファイルを持つスキルを列挙する。両方に同名スキルの feedback が存在する場合は統合して1スキルとして扱う（FB件数は合算する）。ただし以下は走査・改善対象から除外する:
    - スキル名にコロン (`:`) を含むスキル（plugin skill: `codex:setup` など）
    - `~/.claude/skills/<name>/SKILL.md` および `{cwd}/.claude/skills/<name>/SKILL.md` のいずれも存在しないスキル（Claude Code 組み込み skill: `update-config`, `review`, `init` など）
-   - Stop フックが既にこれらをフィルタするため feedback ファイル自体が作られないはずだが、念のためドキュメントとして明示する
 2. 各スキルについて、シグナルを持つフィードバック（`has_signals: true` または手動作成）の件数をカウントする
 3. 結果をサマリー表示する:
 

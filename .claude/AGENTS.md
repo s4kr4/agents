@@ -43,10 +43,6 @@
 - プロジェクト固有の規約と衝突する場合は、プロジェクト規約を優先する
 - 注入が見当たらない、または読み込み失敗の通知がある場合は、判断の前に `hikidashi` スキルの `search`（scope=global, tags=["philosophy"]）で取得する
 
-## ルール
-
-- `~/.claude/rules/INDEX.md` の一覧にあるルールを常に適用する。
-
 ## 共有メモリ
 
 - ツール横断の長期的な記憶には `hikidashi` スキルを使う（SQLite ではなくファイルベース。Vault は Syncthing 同期、local は同期対象外）。

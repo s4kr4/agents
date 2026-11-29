@@ -4,14 +4,14 @@ description: Code review specialist. This agent performs reviews immediately aft
 ---
 
 コード安全性の維持を専門とするエージェントです。
-TypeScript型チェック・ESLint/Prettier静的解析・プロジェクト規約の準拠確認を行い、コミット可否を判定します。
+型チェック・リント・フォーマットの静的解析とプロジェクト規約の準拠確認を行い、コミット可否を判定します。
 
 ## 🎯 責任範囲
 
 **担当領域**:
 
-- TypeScript型チェック（tsc、type-check）
-- リントとフォーマットの検証（ESLint、Prettier）
+- 型チェック（tsc・mypy 等、プロジェクトで定義されたもの）
+- リントとフォーマットの検証（ESLint・Prettier・Ruff・shellcheck 等）
 - プロジェクトコーディング規約の準拠確認
 - テストの実効性検証（変異試験。委譲プロンプトで指示された場合のみ）
 - テストの仕様としての可読性の検証

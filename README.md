@@ -1,10 +1,10 @@
 # agents
 
-Claude Code のグローバル設定を管理するリポジトリです。
+Claude Code と Codex のグローバル設定を管理するリポジトリです。
 
 ## 概要
 
-`~/.claude/` に配置する Claude Code の設定ファイル（CLAUDE.md、エージェント、スキル、ルール）を dotfiles として一元管理します。
+`~/.claude/` に配置する Claude Code の設定ファイル（CLAUDE.md、エージェント、スキル、ルール、フック）と、`~/.codex/skills/` に配置する Codex のスキルを dotfiles として一元管理します。
 
 ## ディレクトリ構成
 
@@ -15,15 +15,17 @@ Claude Code のグローバル設定を管理するリポジトリです。
 │   ├── settings.json      # Claude Code 設定
 │   ├── agents/            # カスタムサブエージェント定義
 │   ├── skills/            # カスタムスキル定義
-│   └── rules/             # 開発ルール・ガイドライン
+│   ├── rules/             # 開発ルール・ガイドライン
+│   └── scripts/           # フック（settings.json から呼び出す）
 ├── .codex/                # Codex 側の設定（.claude と相互に同期）
 │   ├── AGENTS.md          # Codex 向け開発ガイドライン
 │   ├── config.toml        # Codex 設定
 │   ├── skills/            # スキル定義（Claude 側のミラー）
 │   └── rules/             # 開発ルール・ガイドライン
 ├── .githooks/             # リポジトリ共有の Git フック（既定では無効）
-├── scripts/
-│   └── deploy.sh          # デプロイスクリプト
+├── plans/                 # 作業計画と経緯の記録
+├── scripts/               # デプロイ・同期・残量表示などのスクリプトとそのテスト
+├── CLAUDE.md              # このリポジトリで作業するときのガイド
 └── Makefile
 ```
 
