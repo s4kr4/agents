@@ -32,7 +32,11 @@ description: 作業中に得た知見をスキルとして保存・既存スキ�
 
 ### Step 2: 既存スキルとの照合
 
-`~/.claude/skills/` 配下の各スキルの frontmatter（name / description）を読み取り、既存スキル一覧をユーザーに提示する。
+`~/.claude/skills/` 配下の各スキルの frontmatter（name / description）を読み取り、知見との関連が強いスキルを選ぶ。
+
+AskUserQuestion で、関連が強いスキル最大3件と「新規スキルとして作る」を選択肢にして尋ねる。各選択肢の説明には、そのスキルの description の要点と、関連すると判断した理由を書く。候補以外のスキルは自由入力で受け取る。
+
+AskUserQuestion が使えない環境では、既存スキルの一覧を示して次の文面で尋ねる。
 
 ```text
 この知見は以下のスキルに関連していますか？
@@ -66,10 +70,12 @@ description: 作業中に得た知見をスキルとして保存・既存スキ�
 
 新規スキルとして保存する場合：
 
-1. ユーザーと以下を対話的に決定する：
+1. ユーザーと以下を決定する：
    - **スキル名**（kebab-case、例: `context-management`）
    - **一行説明**（frontmatter の description に使う説明文）
    - **スキルの用途**（いつ使うか）
+
+   知見の内容から候補を2〜3案作り、AskUserQuestion で選んでもらう。各選択肢の preview に、その案の frontmatter（name・description）と用途を出す。どの案も合わない場合は自由入力で受け取る。AskUserQuestion が使えない環境では、候補を示して対話で決める。
 
 2. 以下のテンプレートで `~/.agents/.claude/skills/[スキル名]/SKILL.md` を作成する。`~/.claude/skills/` は git 管理外のローカル skill も置く実ディレクトリのため、ここに作ると git 管理と Codex への同期の対象から外れる：
 
@@ -115,7 +121,11 @@ description: [一行説明]
 
 ### Step 4: 保存の確認
 
-作成・更新したファイルをユーザーに確認してもらう：
+作成・更新したファイルをユーザーに確認してもらう。
+
+AskUserQuestion で、選択肢を「このままでよい」「修正する」にして尋ねる。質問文に対象のスキル名を入れ、「このままでよい」の preview に追加した知見の要約を出す。
+
+AskUserQuestion が使えない環境では、次の文面で伝える。
 
 ```text
 以下の内容でスキルに保存しました：
