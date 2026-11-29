@@ -51,56 +51,9 @@ credentials.json
 - [ ] XSS対策（エスケープ処理）
 - [ ] CSRF対策（トークン検証）
 - [ ] 適切な認証・認可を実装している
-
-## 脆弱性対策
-
-### SQLインジェクション対策
-
-```typescript
-// ❌ 危険
-const query = `SELECT * FROM users WHERE id = '${userId}'`;
-
-// ✅ 安全（パラメータ化クエリ）
-const query = 'SELECT * FROM users WHERE id = ?';
-db.query(query, [userId]);
-```
-
-### XSS対策
-
-```typescript
-// ❌ 危険
-element.innerHTML = userInput;
-
-// ✅ 安全
-element.textContent = userInput;
-// または適切なエスケープ処理を行う
-```
-
-### パスワードの取り扱い
-
-- 平文で保存しない
-- bcrypt などのハッシュアルゴリズムを使用
-- ソルトを使用
-
-```typescript
-import bcrypt from 'bcrypt';
-
-// ハッシュ化
-const hashedPassword = await bcrypt.hash(password, 10);
-
-// 検証
-const isValid = await bcrypt.compare(password, hashedPassword);
-```
+- [ ] パスワードを平文で保存せず、bcrypt などソルト付きのハッシュで保存している
 
 ## 依存関係の脆弱性チェック
 
-定期的に以下を実行:
-
-```bash
-# Node.js
-npm audit
-npm audit fix
-
-# Python
-pip-audit
-```
+プロジェクトのパッケージマネージャーの監査コマンド（`pnpm audit`・`npm audit`・`pip-audit` 等）で確認する。
+`audit fix` のような自動修正は依存のバージョンを書き換えるため、自己判断で実行せず、結果を示してユーザーに判断を仰ぐ。
