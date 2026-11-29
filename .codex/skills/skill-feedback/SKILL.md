@@ -1,24 +1,17 @@
 ---
 name: skill-feedback
-description: スキルに対するフィードバックを収集・保存するスキル。自動収集（Stopフック）と手動トリガーの両モードをサポート。Use when user says "スキルのフィードバック", "このスキルの問題点", "スキルがうまく動かない", "skill feedback", or "/skill-feedback".
+description: スキルに対するフィードバックを収集・保存するスキル。手動トリガーとオーケストレーター（ワークフローのイベント）の両モードをサポート。Use when user says "スキルのフィードバック", "このスキルの問題点", "スキルがうまく動かない", "skill feedback", or "/skill-feedback".
 ---
 
 ## 動作モード
 
 | モード | トリガー | ユーザー操作 |
 |--------|----------|-------------|
-| 自動収集モード | Stop フック（応答が終わるたび） | 不要 |
 | 手動トリガーモード | `/skill-feedback` コマンド | 不要 |
 | オーケストレーターモード | development-workflow のワークフローイベント | 不要 |
 
-自動収集モードは `hook-stop-skill-feedback.sh` が担当する。
 手動トリガーモードは以下の手順で行う。
 オーケストレーターモードは「オーケストレーターモード」章を参照する。
-
-> [!NOTE]
-> **自動収集ファイルについて**: Stop フックは、ユーザー本人の発言（transcript の `origin.kind` が `human` の行）に不満の語が含まれるときだけ、セッション×スキルにつき1件の自動収集ファイルを作る。手動収集ファイルとの違いは、`session_id` と `auto_generated: true` のフィールドを持ち、良かった点・問題点・改善提案の欄を持たないこと。
-> 対象のスキルは、transcript の「Base directory for this skill:」行から決まる。Skill ツール・スラッシュコマンド・サブエージェントの事前読み込みのどれで読み込まれたかは問わない。保存先はその行が指すスキルのディレクトリの `feedback/`。
-> 不満の語は正規表現で検出しているため、普通の依頼文（「直して」等）でも `has_signals: true` になることがある。分析時はシグナル欄の内容が実際の不満・訂正・やり直し指示であるかを精査し、そうでなければ実質件数に数えない。
 
 ## 概要
 
@@ -79,8 +72,9 @@ AskUserQuestion が使えない環境では、次の文面で尋ねる。
 > ここでの `{cwd}` はスキル実行時の作業ディレクトリ（プロジェクトルート）を指す。グローバルスキルのフィードバックを作業中プロジェクト配下に書かないことで、プロジェクトを汚さないようにする。
 
 連番の決定方法:
-- `feedback/` ディレクトリ（`processed/` サブディレクトリを除く）に存在する同日付のファイル数に +1 した値を使う
-- 例: 同日に既存ファイルが2件あれば、連番は `3`
+- `feedback/` と `feedback/processed/` にある同じ日付のファイル（`YYYY-MM-DD-{連番}.md`）の連番の最大値に +1 した値を使う。該当が無ければ `1`
+- 例: `feedback/2026-11-29-1.md` と `feedback/processed/2026-11-29-2.md` があれば、連番は `3`
+- 件数ではなく最大値を使うのは、`processed/` へ移したファイルと同じ名前を作らないため。同じ名前があると、次に `processed/` へ移すときに衝突する
 
 **保存するファイルのフォーマット**:
 
@@ -88,6 +82,7 @@ AskUserQuestion が使えない環境では、次の文面で尋ねる。
 ---
 skill: {skill-name}
 date: YYYY-MM-DD
+has_signals: true
 ---
 
 ## 使用コンテキスト
@@ -129,7 +124,7 @@ development-workflow.md の「スキルフィードバックの記録」節に�
 
 ### frontmatter
 
-`skill` / `date` に加えて `source: orchestrator` と `has_signals: true` を付ける。`session_id` は不明であれば省略してよい。Stop フックの自動収集ファイルと同一セッションで内容が重複する可能性があるが、許容する。
+「保存するファイルのフォーマット」の frontmatter（`skill` / `date` / `has_signals: true`）に加えて `source: orchestrator` を付ける。`session_id` は不明であれば省略してよい。
 
 ### 本文フォーマット
 

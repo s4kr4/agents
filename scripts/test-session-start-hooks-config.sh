@@ -9,7 +9,9 @@
 # 検証する内容:
 #   - 作業方針フック（このリポジトリの .claude/scripts/hook-session-start-philosophy.sh）が
 #     SessionStart に 1 件だけ登録され、matcher / type / command / timeout / statusMessage が仕様どおり
-#   - 既存の herdr エントリと、PreToolUse / PostToolUse / Stop の内容が変わらない
+#   - 既存の herdr エントリと、PreToolUse / PostToolUse の内容が変わらない
+#   - hooks に登録されているイベントは PostToolUse / PreToolUse / SessionStart の 3 つだけで、
+#     Stop フックはどのイベントにも登録されていない
 #   - command が指すフック本体が、このリポジトリに実行権限付きで実在する
 #   - settings.json のどこにも hikidashi-mcp の clone のパスと HIKIDASHI_MCP_PATH が現れない
 #     （改名前の memory-mcp の clone のパスと MEMORY_MCP_PATH も同様）
@@ -81,22 +83,8 @@ expected_post_tool_use='[
   }
 ]'
 
-expected_stop='[
-  {
-    "hooks": [
-      {
-        "type": "command",
-        "command": "~/.agents/.claude/scripts/hook-stop-insight-logger.sh",
-        "statusMessage": "Insightログ記録中..."
-      },
-      {
-        "type": "command",
-        "command": "~/.agents/.claude/scripts/hook-stop-skill-feedback.sh",
-        "statusMessage": "スキルフィードバック自動記録中..."
-      }
-    ]
-  }
-]'
+# hooks に登録してよいイベント名（jq の keys が返す昇順で並べる）。
+expected_hook_events='PostToolUse,PreToolUse,SessionStart'
 
 pass_count=0
 fail_count=0
@@ -281,7 +269,7 @@ fi
 # 他の hooks の不変性
 # ---------------------------------------------------------------------------
 
-start_test "PreToolUse / PostToolUse / Stop の件数と内容が変わらない"
+start_test "PreToolUse / PostToolUse の件数と内容が変わらない"
 if [ "$jq_usable" = "1" ]; then
     assert_eq "PreToolUse の件数" "1" "$(jq_settings -r '.hooks.PreToolUse | length')"
     assert_eq "PreToolUse の内容" "$(canonical "$expected_pre_tool_use")" \
@@ -289,9 +277,46 @@ if [ "$jq_usable" = "1" ]; then
     assert_eq "PostToolUse の件数" "1" "$(jq_settings -r '.hooks.PostToolUse | length')"
     assert_eq "PostToolUse の内容" "$(canonical "$expected_post_tool_use")" \
         "$(jq_settings -S -c '.hooks.PostToolUse')"
-    assert_eq "Stop の件数" "1" "$(jq_settings -r '.hooks.Stop | length')"
-    assert_eq "Stop の内容" "$(canonical "$expected_stop")" \
-        "$(jq_settings -S -c '.hooks.Stop')"
+else
+    skip "jq が使えない"
+fi
+
+start_test "SessionStart のエントリは herdr と作業方針フックの 2 件だけである"
+# 個別のエントリの検査だけでは、3 件目のエントリが足されても気づけないため件数も固定する。
+if [ "$jq_usable" = "1" ]; then
+    assert_eq "SessionStart の件数" "2" "$(jq_settings -r '.hooks.SessionStart | length')"
+else
+    skip "jq が使えない"
+fi
+
+# ---------------------------------------------------------------------------
+# Stop フックの非登録
+# ---------------------------------------------------------------------------
+
+start_test "hooks に Stop のキーが無い"
+# 空配列や null の Stop も、登録が残っているものとして扱う。キーごと無い状態だけを正とする。
+if [ "$jq_usable" = "1" ]; then
+    assert_eq "hooks が Stop のキーを持たない" "false" \
+        "$(jq_settings -r '.hooks | has("Stop")')"
+else
+    skip "jq が使えない"
+fi
+
+start_test "hooks に登録されているイベントは PostToolUse・PreToolUse・SessionStart のちょうど 3 つである"
+# hooks がオブジェクトでない場合、keys は jq のエラーになり、期待値との不一致として現れる。
+if [ "$jq_usable" = "1" ]; then
+    assert_eq "hooks のキーの集合" "$expected_hook_events" \
+        "$(jq_settings -r '.hooks | keys | join(",")')"
+else
+    skip "jq が使えない"
+fi
+
+start_test "Stop フックのスクリプトが hooks のどのイベントにも登録されていない"
+# Stop のキーを消しても、同じスクリプトを別のイベントへ移せば記録は続くため、command 全体を見る。
+if [ "$jq_usable" = "1" ]; then
+    assert_eq "hook-stop- を含む command の件数" "0" \
+        "$(jq_settings -r '[.hooks | .. | objects | .command? | strings
+            | select(contains("hook-stop-"))] | length')"
 else
     skip "jq が使えない"
 fi

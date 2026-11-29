@@ -107,22 +107,6 @@
           }
         ]
       }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "~/.agents/.claude/scripts/hook-stop-insight-logger.sh",
-            "statusMessage": "Insightログ記録中..."
-          },
-          {
-            "type": "command",
-            "command": "~/.agents/.claude/scripts/hook-stop-skill-feedback.sh",
-            "statusMessage": "スキルフィードバック自動記録中..."
-          }
-        ]
-      }
     ]
   },
   "statusLine": {
