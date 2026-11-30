@@ -46,13 +46,15 @@ Codex の `config.toml` と `rules/default.rules` は初期設定例で、`make 
 このリポジトリは Codex の信頼済みプロジェクトなので、ここで Codex を起動すると、この2ファイルはプロジェクト層の設定としても読み込まれます。
 プロジェクト層は `~/.codex/config.toml` より優先されるため、初期設定例を変えると、このリポジトリでの Codex の挙動も変わります。
 
-Windows で Claude と Codex の skill を配置する場合は、PowerShell から次を実行します。
+Windows で Claude と Codex の skill、Claude の agents と rules を配置する場合は、PowerShell から次を実行します。
 
 ```powershell
 pwsh -NoProfile -File .\scripts\deploy-skills.ps1
 ```
 
 `.claude/skills/` と `.codex/skills/` の各 skill を、それぞれ `$HOME\.claude\skills\` と `$HOME\.codex\skills\` に個別のジャンクションとして配置します。配置先のローカル skill は保持されます。既存の同名ディレクトリや、リポジトリから消えた skill の旧リンクは `.backup` に退避されます。配置先の `skills` 自体がリンクまたはファイルの場合は、中身を守るため変更せず停止します。
+
+`.claude/agents/` と `.claude/rules/` は、`make deploy` と同じくディレクトリごと `$HOME\.claude\agents` と `$HOME\.claude\rules` へのジャンクションにします。配置先に既存の実ディレクトリ・ファイル・別の場所を指すリンクがある場合は、`.backup` に退避してから配置します。
 
 ## コマンド
 
