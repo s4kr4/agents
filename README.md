@@ -20,6 +20,7 @@ Claude Code と Codex のグローバル設定を管理するリポジトリで�
 ├── .codex/                # Codex 側の設定
 │   ├── AGENTS.md          # Codex 向け開発ガイドライン
 │   ├── config.toml        # ~/.codex/config.toml の初期設定例
+│   ├── user-hooks.json    # ~/.codex/hooks.json としてリンクするフック定義
 │   ├── skills/            # スキル定義（Claude 側のミラー）
 │   └── rules/             # ~/.codex/rules/ の初期設定例
 ├── .githooks/             # リポジトリ共有の Git フック（既定では無効）
@@ -135,23 +136,7 @@ export HIKIDASHI_MCP_PATH=<clone の絶対パス>
 
 Claude Code は `.claude/settings.json` の `SessionStart` に登録済みで、`make deploy` でそのままデプロイされます。
 
-Codex はリポジトリで管理せず、`~/.codex/hooks.json` の `hooks.SessionStart` 配列に、次のエントリを手動で追記します。
-
-```json
-{
-  "matcher": "^(startup|clear|compact)$",
-  "hooks": [
-    {
-      "type": "command",
-      "command": "/home/<ユーザー名>/.agents/.claude/scripts/hook-session-start-philosophy.sh",
-      "timeout": 10,
-      "statusMessage": "作業方針を読み込み中..."
-    }
-  ]
-}
-```
-
-追記後は Codex の `/hooks` で信頼を承認してください。定義を変更した場合は再承認が必要です。このリポジトリに `.codex/hooks.json` を置くと、プロジェクト層としても読み込まれ二重注入になるため置きません。
+Codex は `.codex/user-hooks.json` の `SessionStart` に登録済みです（[Codex のフック](#codex-のフック)）。
 
 注入される各行には出所を確認できるよう記憶の id を `[id]` の形式で併記します（例: `- 小さな変更を優先する [global/philosophy-minimal-change]`）。
 
@@ -207,22 +192,25 @@ jq が無い場合とログに書けない場合のエスカレーションは�
 Claude Code 側は `.claude/settings.json` の `PermissionRequest` に登録しており、`make deploy` でそのままデプロイされます。
 計画モードは対話型のセッションでだけ使えるため（`claude -p` には `ExitPlanMode` がありません）、審査が働くのも対話型のセッションだけです。
 
-Codex 側は、`~/.codex/hooks.json` の `hooks.Stop` 配列に、次のエントリを手動で追記します。
-
-```json
-{
-  "hooks": [
-    {
-      "type": "command",
-      "command": "/home/<ユーザー名>/.agents/.claude/scripts/hook-codex-stop-plan-review.sh",
-      "timeout": 900,
-      "statusMessage": "計画を Claude が審査中..."
-    }
-  ]
-}
-```
-
-追記後は Codex の `/hooks` で信頼を承認してください。
+Codex 側は `.codex/user-hooks.json` の `Stop` に登録済みです（[Codex のフック](#codex-のフック)）。
 フックの timeout（900 秒）は、審査役の打ち切り（600 秒）より長くしてあります。外側のタイムアウトで先に打ち切られると、審査役のプロセスが残るためです。
 
 実行には bash・jq・GNU coreutils の `timeout` と、審査役になる側の CLI（`codex` または `claude`）が必要です。
+
+## Codex のフック
+
+Codex のユーザー層のフックは `.codex/user-hooks.json` で管理し、`make deploy` で `~/.codex/hooks.json` へのシンボリックリンクとして配置します。
+既存の `~/.codex/hooks.json` が実体のファイルなら、`~/.codex/hooks.json.backup` に退避してからリンクを作ります。
+
+| イベント | フック |
+| --- | --- |
+| SessionStart | herdr の状態通知（端末固有のスクリプト `~/.codex/herdr-agent-state.sh`） |
+| SessionStart | 作業方針の注入（[作業方針の自動注入](#作業方針の自動注入)） |
+| Stop | 計画の審査（[計画の相互審査](#計画の相互審査)） |
+
+リポジトリでのファイル名を `hooks.json` にしないのは、Codex が設定フォルダの `hooks.json` を読むためです。
+このリポジトリで Codex を開くと `.codex/hooks.json` はプロジェクト層としても読み込まれ、同じフックが二重に動きます。
+
+Codex はフックのコマンドを `$SHELL -lc` で実行するので、コマンドには `~/.agents/...` の形でパスを書けます。
+
+配置した後と、定義を変えた後は、Codex の `/hooks` で信頼を承認してください。

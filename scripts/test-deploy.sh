@@ -146,19 +146,24 @@ fatal_unless_isolated() {
 
 # 実 HOME のうち deploy.sh が触りうる場所のスナップショット。
 # 名前・種別・リンク先だけを見るため、無関係なファイル更新では揺れない。
+# ~/.codex 直下は Codex の実行中に DB のジャーナル等が出入りするため、
+# deploy.sh が触る hooks.json とその退避先だけを、内容のハッシュと合わせて見る。
 snapshot_real_home() {
     local d
     for d in "$real_home/.claude" "$real_home/.claude/skills/" "$real_home/.codex/skills" "$real_home/.local/bin"; do
         find "$d" -maxdepth 1 -printf '%y %p %l\n' 2>/dev/null | sort
     done
+    find "$real_home/.codex" -maxdepth 1 -name 'hooks.json*' -printf '%y %p %l\n' 2>/dev/null | sort
+    find "$real_home/.codex" -maxdepth 1 -name 'hooks.json*' -type f -exec md5sum {} + 2>/dev/null | sort
 }
 
-# 実リポジトリの skills 直下のスナップショット。旧構成では実 HOME の
+# 実リポジトリの skills 直下と .codex 直下のスナップショット。旧構成では実 HOME の
 # ~/.claude/skills がここを指すため、誤ってリンク先へ書き込んだ場合はここに現れる。
+# ~/.codex/hooks.json も .codex/user-hooks.json を指すため、.codex 直下も見る。
 real_repo="$(cd "$script_dir/.." && pwd)"
 snapshot_real_repo() {
     local d
-    for d in "$real_repo/.claude/skills" "$real_repo/.codex/skills"; do
+    for d in "$real_repo/.claude/skills" "$real_repo/.codex/skills" "$real_repo/.codex"; do
         find "$d" -maxdepth 1 -printf '%y %p %l\n' 2>/dev/null | sort
     done
 }
@@ -211,6 +216,7 @@ printf 'stub beta\n'           > "$agents_stub/.codex/skills/beta-skill/SKILL.md
 printf 'stub notes\n'          > "$agents_stub/.codex/skills/notes/README.md"
 printf 'stub nested\n'         > "$agents_stub/.codex/skills/nested/inner/SKILL.md"
 printf 'stub readme\n'         > "$agents_stub/.codex/skills/README.md"
+printf '{"stub": "codex user hooks"}\n' > "$agents_stub/.codex/user-hooks.json"
 
 # PATH 解決で起動されることを確かめるためのスタブ。
 # 実 claude-rate-status は起動しない（本テストの対象外）。
@@ -923,11 +929,170 @@ assert_eq "冪等: ~/.claude/skills の中身" \
 assert_eq "冪等: ~/.codex/skills の中身" ".system|alpha-skill|beta-skill" "$(list_entries "$codex_dir")"
 assert_eq "冪等: リポジトリ側が変更されない" "$agents_before" "$(snapshot_tree "$agents")"
 
+# --- 条件11: Codex のユーザー層フック定義の配置
+# リポジトリ側は .codex/user-hooks.json という名前で置く。Codex は設定フォルダの
+# hooks.json だけを読むため、リポジトリでも hooks.json にするとプロジェクト層として
+# 二重に読まれる。配置先の名前だけを hooks.json にする。
+codex_hooks_rel=".codex/hooks.json"
+codex_hooks_content='{"stub": "codex user hooks"}'
+
+# assert_codex_hooks_link <prefix>
+# ~/.codex/hooks.json がこのケースの AGENTSPATH の .codex/user-hooks.json を指し、
+# リンク経由でその内容が読めることを確かめる。
+assert_codex_hooks_link() {
+    local prefix="$1"
+    assert_symlink_to "$prefix: ~/$codex_hooks_rel" "$home/$codex_hooks_rel" "$agents/.codex/user-hooks.json"
+    assert_eq "$prefix: リンク経由で user-hooks.json の内容が読める" \
+        "$codex_hooks_content" "$(cat "$home/$codex_hooks_rel" 2>/dev/null)"
+}
+
+# list_codex_hooks_entries: ~/.codex 直下の hooks.json で始まるエントリ名
+list_codex_hooks_entries() {
+    find "$home/.codex" -mindepth 1 -maxdepth 1 -name 'hooks.json*' -printf '%f\n' 2>/dev/null |
+        LC_ALL=C sort | paste -sd'|' -
+}
+
+start_test "\$HOME/.codex が無い場合も ~/.codex/hooks.json が .codex/user-hooks.json を指すリンクになる"
+new_home
+assert_absent "前提: ~/.codex が存在しない" "$home/.codex"
+run_deploy
+assert_eq ".codex 不在: exit 0" "0" "$run_rc"
+assert_eq ".codex 不在: stderr は空" "" "$run_err"
+assert_codex_hooks_link ".codex 不在"
+assert_stdout_mentions ".codex 不在: 配置対象として報告される" "Linked: $home/$codex_hooks_rel"
+assert_eq ".codex 不在: hooks.json の退避先が作られない" "hooks.json" "$(list_codex_hooks_entries)"
+
+start_test "\$HOME/.codex はあるが hooks.json が無い場合にリンクを作り、他のファイルは残す"
+new_home
+mkdir -p "$home/.codex"
+printf 'model = "local"\r\n' > "$home/.codex/config.toml"
+cp "$home/.codex/config.toml" "$work/codex-config-original$home_seq"
+run_deploy
+assert_eq "hooks.json 不在: exit 0" "0" "$run_rc"
+assert_eq "hooks.json 不在: stderr は空" "" "$run_err"
+assert_codex_hooks_link "hooks.json 不在"
+assert_stdout_mentions "hooks.json 不在: 配置対象として報告される" "Linked: $home/$codex_hooks_rel"
+assert_eq "hooks.json 不在: hooks.json の退避先が作られない" "hooks.json" "$(list_codex_hooks_entries)"
+if [ -f "$home/.codex/config.toml" ] && [ ! -L "$home/.codex/config.toml" ] &&
+    cmp -s "$work/codex-config-original$home_seq" "$home/.codex/config.toml"; then
+    ok
+else
+    fail "hooks.json 不在: ~/.codex/config.toml が実ファイルのまま内容を変えずに残る" \
+        "entries: $(describe_entries "$home/.codex")"
+fi
+
+start_test "実ファイルの ~/.codex/hooks.json は hooks.json.backup へ内容を変えずに退避してからリンクにする"
+# 手編集された内容を想定し、CRLF・非 ASCII・末尾改行なしを含めてバイト単位の保持を確かめる。
+new_home
+new_agents
+mkdir -p "$home/.codex"
+printf '{\r\n  "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "/old/path.sh", "statusMessage": "手書きの審査"}]}]}\r\n}' \
+    > "$home/$codex_hooks_rel"
+cp "$home/$codex_hooks_rel" "$work/codex-hooks-original$home_seq"
+agents_before="$(snapshot_tree "$agents")"
+assert_snapshot_collected "実ファイルの hooks.json" "$agents_before"
+run_deploy
+assert_eq "実ファイル退避: exit 0" "0" "$run_rc"
+assert_eq "実ファイル退避: stderr は空" "" "$run_err"
+assert_codex_hooks_link "実ファイル退避"
+assert_stdout_mentions "実ファイル退避: 退避が報告される" "Backed up: $home/$codex_hooks_rel"
+assert_stdout_mentions "実ファイル退避: 配置対象として報告される" "Linked: $home/$codex_hooks_rel"
+assert_true "実ファイル退避: hooks.json.backup が通常ファイルとして存在する" \
+    "$([ -f "$home/$codex_hooks_rel.backup" ] && [ ! -L "$home/$codex_hooks_rel.backup" ] && echo 1 || echo 0)" \
+    "entries: $(describe_entries "$home/.codex")"
+if cmp -s "$work/codex-hooks-original$home_seq" "$home/$codex_hooks_rel.backup"; then
+    ok
+else
+    fail "実ファイル退避: 退避された hooks.json の内容がバイト単位で保持される" \
+        "backup: $(od -c "$home/$codex_hooks_rel.backup" 2>/dev/null | head -5)"
+fi
+assert_eq "実ファイル退避: リポジトリ側（user-hooks.json を含む）が変更されない" "$agents_before" "$(snapshot_tree "$agents")"
+
+start_test "既に .codex/user-hooks.json を指すリンクがある場合は張り直して壊さず、退避しない"
+new_home
+new_agents
+mkdir -p "$home/.codex"
+ln -s "$agents/.codex/user-hooks.json" "$home/$codex_hooks_rel"
+agents_before="$(snapshot_tree "$agents")"
+run_deploy
+assert_eq "正しいリンク既存: exit 0" "0" "$run_rc"
+assert_eq "正しいリンク既存: stderr は空" "" "$run_err"
+assert_codex_hooks_link "正しいリンク既存"
+assert_stdout_mentions "正しいリンク既存: 配置対象として報告される" "Linked: $home/$codex_hooks_rel"
+assert_eq "正しいリンク既存: hooks.json の退避先が作られない" "hooks.json" "$(list_codex_hooks_entries)"
+assert_eq "正しいリンク既存: リポジトリ側が変更されない" "$agents_before" "$(snapshot_tree "$agents")"
+
+start_test "別の場所を指す ~/.codex/hooks.json のリンクは .codex/user-hooks.json へ張り直し、リンク先も退避もしない"
+new_home
+elsewhere="$work/elsewhere$home_seq"
+mkdir -p "$elsewhere" "$home/.codex"
+printf '{"hooks": {"Stop": []}}\r\nno trailing newline' > "$elsewhere/hooks.json"
+elsewhere_before="$(snapshot_tree "$elsewhere")"
+assert_snapshot_collected "別の場所を指すリンク" "$elsewhere_before"
+ln -s "$elsewhere/hooks.json" "$home/$codex_hooks_rel"
+run_deploy
+assert_eq "別の場所を指すリンク: exit 0" "0" "$run_rc"
+assert_eq "別の場所を指すリンク: stderr は空" "" "$run_err"
+assert_codex_hooks_link "別の場所を指すリンク"
+assert_stdout_mentions "別の場所を指すリンク: 配置対象として報告される" "Linked: $home/$codex_hooks_rel"
+assert_eq "別の場所を指すリンク: hooks.json の退避先が作られない" "hooks.json" "$(list_codex_hooks_entries)"
+assert_eq "別の場所を指すリンク: リンク先の中身が変更されない" "$elsewhere_before" "$(snapshot_tree "$elsewhere")"
+
+start_test "壊れたリンクの ~/.codex/hooks.json は .codex/user-hooks.json へ張り直し、退避しない"
+# 別マシンの AGENTSPATH を指したまま残ったリンクを想定する。
+new_home
+mkdir -p "$home/.codex"
+ln -s "/nonexistent/other-machine/.agents/.codex/user-hooks.json" "$home/$codex_hooks_rel"
+run_deploy
+assert_eq "壊れたリンク: exit 0" "0" "$run_rc"
+assert_eq "壊れたリンク: stderr は空" "" "$run_err"
+assert_codex_hooks_link "壊れたリンク"
+assert_stdout_mentions "壊れたリンク: 配置対象として報告される" "Linked: $home/$codex_hooks_rel"
+assert_eq "壊れたリンク: hooks.json の退避先が作られない" "hooks.json" "$(list_codex_hooks_entries)"
+
+start_test "実ファイルの ~/.codex/hooks.json がある状態から 2 回続けて実行しても、リンクは正しく退避は 1 つだけで中身が保たれる"
+new_home
+mkdir -p "$home/.codex"
+printf '{"hooks": {}}\r\n手書き' > "$home/$codex_hooks_rel"
+cp "$home/$codex_hooks_rel" "$work/codex-hooks-original$home_seq"
+run_deploy
+first_rc="$run_rc"
+first_entries="$(describe_entries "$home/.codex")"
+run_deploy
+assert_eq "2 回実行: 1 回目 exit 0" "0" "$first_rc"
+assert_eq "2 回実行: 2 回目 exit 0" "0" "$run_rc"
+assert_eq "2 回実行: 2 回目の stderr は空" "" "$run_err"
+assert_codex_hooks_link "2 回実行"
+assert_stdout_mentions "2 回実行: 2 回目も配置対象として報告される" "Linked: $home/$codex_hooks_rel"
+assert_snapshot_collected "2 回実行" "$first_entries"
+assert_eq "2 回実行: ~/.codex 直下が 1 回目と一致" "$first_entries" "$(describe_entries "$home/.codex")"
+assert_eq "2 回実行: hooks.json と退避先が 1 つずつだけある" "hooks.json|hooks.json.backup" "$(list_codex_hooks_entries)"
+if [ -f "$home/$codex_hooks_rel.backup" ] && [ ! -L "$home/$codex_hooks_rel.backup" ] &&
+    cmp -s "$work/codex-hooks-original$home_seq" "$home/$codex_hooks_rel.backup"; then
+    ok
+else
+    fail "2 回実行: hooks.json.backup が最初の実ファイルの内容をバイト単位で保つ" \
+        "entries: $(describe_entries "$home/.codex")
+backup: $(od -c "$home/$codex_hooks_rel.backup" 2>/dev/null | head -5)"
+fi
+
+start_test "\$HOME/.codex/hooks.json が無い状態から 2 回続けて実行しても、リンクは正しく退避は作られない"
+new_home
+run_deploy
+first_rc="$run_rc"
+run_deploy
+assert_eq "無い状態から 2 回実行: 1 回目 exit 0" "0" "$first_rc"
+assert_eq "無い状態から 2 回実行: 2 回目 exit 0" "0" "$run_rc"
+assert_eq "無い状態から 2 回実行: 2 回目の stderr は空" "" "$run_err"
+assert_codex_hooks_link "無い状態から 2 回実行"
+assert_eq "無い状態から 2 回実行: hooks.json の退避先が作られない" "hooks.json" "$(list_codex_hooks_entries)"
+
 # --- 条件7: 実 HOME を汚染していない
 start_test "テスト実行を通じて実 HOME が変化しない"
+assert_snapshot_collected "実 HOME" "$real_home_before"
 assert_eq "実 HOME のリンク構成が実行前後で一致" "$real_home_before" "$(snapshot_real_home)"
-assert_snapshot_collected "実リポジトリの skills" "$real_repo_before"
-assert_eq "実リポジトリの skills 直下が実行前後で一致" "$real_repo_before" "$(snapshot_real_repo)"
+assert_snapshot_collected "実リポジトリの skills と .codex" "$real_repo_before"
+assert_eq "実リポジトリの skills 直下と .codex 直下が実行前後で一致" "$real_repo_before" "$(snapshot_real_repo)"
 
 # ---------------------------------------------------------------------------
 printf '\n---------------------------------------------\n'

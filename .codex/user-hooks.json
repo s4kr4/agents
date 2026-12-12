@@ -1,0 +1,38 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash '/home/s4kr4/.codex/herdr-agent-state.sh' session",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "^(startup|clear|compact)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.agents/.claude/scripts/hook-session-start-philosophy.sh",
+            "timeout": 10,
+            "statusMessage": "作業方針を読み込み中..."
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.agents/.claude/scripts/hook-codex-stop-plan-review.sh",
+            "timeout": 900,
+            "statusMessage": "計画を Claude が審査中..."
+          }
+        ]
+      }
+    ]
+  }
+}

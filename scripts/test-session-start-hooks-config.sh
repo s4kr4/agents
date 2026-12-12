@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# .claude/settings.json の SessionStart フック登録の検証
+# .claude/settings.json と .codex/user-hooks.json のフック登録の検証
 #
 # 実行: scripts/test-session-start-hooks-config.sh
 #
-# 契約: 読み取り専用。settings.json にも作業ツリーにも一切書き込まない。
-# 最後に settings.json のハッシュを実行前後で比較し、それを確かめる。
+# 契約: 読み取り専用。settings.json・user-hooks.json にも作業ツリーにも一切書き込まない。
+# 最後に両ファイルのハッシュを実行前後で比較し、それを確かめる。
 #
 # 検証する内容:
 #   - 作業方針フック（このリポジトリの .claude/scripts/hook-session-start-philosophy.sh）が
@@ -18,14 +18,21 @@
 #   - settings.json のどこにも hikidashi-mcp の clone のパスと HIKIDASHI_MCP_PATH が現れない
 #     （改名前の memory-mcp の clone のパスと MEMORY_MCP_PATH も同様）
 #     （CLI の位置はシェル環境から供給する決定のため）
-#   - リポジトリに .codex/hooks.json が無い（Codex がプロジェクト層として読むと、
-#     ユーザー層の定義と重複して注入されるため）
+#   - Codex のユーザー層のフック定義 .codex/user-hooks.json（deploy.sh が ~/.codex/hooks.json として
+#     リンクする）が正しい JSON で、hooks のイベントは SessionStart と Stop のちょうど 2 つ。
+#     SessionStart は herdr と作業方針フックの 2 件、Stop は計画審査フックの 1 件で、各エントリが仕様どおり
+#   - user-hooks.json の command のうち ~/.agents/ で始まるものが指すスクリプトが、
+#     このリポジトリに実行権限付きで実在する
+#   - リポジトリに .codex/hooks.json が無い（Codex は設定フォルダの hooks.json だけを読むため、
+#     このリポジトリで Codex を開くとプロジェクト層としても読まれ、ユーザー層の定義と重複して
+#     動く。ユーザー層の定義を user-hooks.json という別の名前で置くのはこのため）
 #
-# 比較は jq で正規化したうえで行い、キーの順序や無関係なキーには依存しない。
+# 比較は jq で正規化したうえで行い、キーの順序には依存しない。
 #
 # 検査対象は環境変数で差し替えられる（充足可能性チェック・変異試験用）。
 #   SESSION_START_HOOKS_REPO_ROOT : リポジトリルート（既定: このファイルの親ディレクトリ）
 #   SESSION_START_HOOKS_SETTINGS  : settings.json（既定: <リポジトリルート>/.claude/settings.json）
+#   user-hooks.json は常に <リポジトリルート>/.codex/user-hooks.json を見る。
 
 set -uo pipefail
 
@@ -107,6 +114,46 @@ expected_permission_request='[
 # hooks に登録してよいイベント名（jq の keys が返す昇順で並べる）。
 expected_hook_events='PermissionRequest,PostToolUse,PreToolUse,SessionStart'
 
+# Codex のユーザー層のフック定義（.codex/user-hooks.json）の期待値。
+# herdr は端末固有の絶対パスのまま、matcher を持たない。
+codex_herdr_entry='{
+  "hooks": [
+    {
+      "type": "command",
+      "command": "bash '"'"'/home/s4kr4/.codex/herdr-agent-state.sh'"'"' session",
+      "timeout": 10
+    }
+  ]
+}'
+codex_philosophy_entry='{
+  "matcher": "^(startup|clear|compact)$",
+  "hooks": [
+    {
+      "type": "command",
+      "command": "~/.agents/.claude/scripts/hook-session-start-philosophy.sh",
+      "timeout": 10,
+      "statusMessage": "作業方針を読み込み中..."
+    }
+  ]
+}'
+# 計画審査は Stop のたびに起動するため matcher を持たない。
+# 審査役の打ち切りより長い 900 秒をとる。
+expected_codex_stop='[
+  {
+    "hooks": [
+      {
+        "type": "command",
+        "command": "~/.agents/.claude/scripts/hook-codex-stop-plan-review.sh",
+        "timeout": 900,
+        "statusMessage": "計画を Claude が審査中..."
+      }
+    ]
+  }
+]'
+expected_codex_hook_events='SessionStart,Stop'
+# user-hooks.json の command のうち、このリポジトリのスクリプトを指すもの（~/.agents/ で始まるもの）の件数。
+expected_codex_repo_commands=2
+
 pass_count=0
 fail_count=0
 skip_count=0
@@ -162,17 +209,23 @@ fatal() {
 [ -d "$repo_root" ] || fatal "リポジトリルートがディレクトリではない: $repo_root"
 repo_root="$(cd "$repo_root" && pwd -P)"
 settings="${SESSION_START_HOOKS_SETTINGS:-$repo_root/.claude/settings.json}"
+codex_hooks="$repo_root/.codex/user-hooks.json"
 # command の "~/.agents/" はこのリポジトリを指す。
 hook_file="$repo_root/$hook_relative_path"
 
-# settings.json のバイト列。ファイルが無い場合も、比較が空文字列同士で
+# 検査対象のファイルのバイト列。ファイルが無い場合も、比較が空文字列同士で
 # 素通りしないよう明示的な値を返す。
-snapshot_settings() {
-    if [ -f "$settings" ]; then
-        sha1sum < "$settings"
+snapshot_file() {
+    if [ -f "$1" ]; then
+        sha1sum < "$1"
     else
-        printf 'missing: %s\n' "$settings"
+        printf 'missing: %s\n' "$1"
     fi
+}
+
+snapshot_settings() {
+    snapshot_file "$settings"
+    snapshot_file "$codex_hooks"
 }
 
 settings_before="$(snapshot_settings)"
@@ -189,6 +242,10 @@ fi
 # jq の失敗（JSON の破損など）は stderr ごと実測値に含め、期待値との不一致として現れるようにする。
 jq_settings() {
     jq "$@" "$settings" 2>&1
+}
+
+jq_codex_hooks() {
+    jq "$@" "$codex_hooks" 2>&1
 }
 
 canonical() {
@@ -404,11 +461,97 @@ assert_true ".codex/hooks.json が無い" \
     "path: $repo_root/.codex/hooks.json"
 
 # ---------------------------------------------------------------------------
+# Codex のユーザー層のフック定義（.codex/user-hooks.json）
+# ---------------------------------------------------------------------------
+
+start_test ".codex/user-hooks.json がただ 1 つの JSON オブジェクトとして読める"
+# ファイルが無い・壊れている場合は jq のエラー文が実測値に入り、不一致として現れる。
+if [ "$jq_usable" = "1" ]; then
+    assert_eq "JSON 値が 1 つで、オブジェクトである" "true" \
+        "$(jq_codex_hooks -s -c 'length == 1 and (.[0] | type == "object")')"
+else
+    skip "jq が使えない"
+fi
+
+start_test ".codex/user-hooks.json の hooks に登録されているイベントは SessionStart と Stop のちょうど 2 つである"
+if [ "$jq_usable" = "1" ]; then
+    assert_eq "hooks のキーの集合" "$expected_codex_hook_events" \
+        "$(jq_codex_hooks -r '.hooks | keys | join(",")')"
+else
+    skip "jq が使えない"
+fi
+
+start_test ".codex/user-hooks.json の SessionStart は herdr と作業方針フックの 2 件だけである"
+if [ "$jq_usable" = "1" ]; then
+    assert_eq "SessionStart の型" "array" "$(jq_codex_hooks -r '.hooks.SessionStart | type')"
+    assert_eq "SessionStart の件数" "2" "$(jq_codex_hooks -r '.hooks.SessionStart | length')"
+else
+    skip "jq が使えない"
+fi
+
+start_test ".codex/user-hooks.json の SessionStart に、matcher を持たない herdr のエントリが仕様どおりちょうど 1 件ある"
+if [ "$jq_usable" = "1" ]; then
+    # $e は jq の変数。
+    # shellcheck disable=SC2016
+    assert_eq "herdr エントリと等しいエントリの件数" "1" \
+        "$(jq_codex_hooks -r --argjson e "$codex_herdr_entry" \
+            '[.hooks.SessionStart[]? | select(. == $e)] | length')"
+else
+    skip "jq が使えない"
+fi
+
+start_test ".codex/user-hooks.json の SessionStart に、startup・clear・compact を対象とする作業方針フックのエントリが仕様どおりちょうど 1 件ある"
+if [ "$jq_usable" = "1" ]; then
+    # $e は jq の変数。
+    # shellcheck disable=SC2016
+    assert_eq "作業方針フックのエントリと等しいエントリの件数" "1" \
+        "$(jq_codex_hooks -r --argjson e "$codex_philosophy_entry" \
+            '[.hooks.SessionStart[]? | select(. == $e)] | length')"
+else
+    skip "jq が使えない"
+fi
+
+start_test ".codex/user-hooks.json の Stop は、matcher を持たない計画審査フックのエントリ 1 件だけである"
+if [ "$jq_usable" = "1" ]; then
+    assert_eq "Stop の型" "array" "$(jq_codex_hooks -r '.hooks.Stop | type')"
+    assert_eq "Stop の件数" "1" "$(jq_codex_hooks -r '.hooks.Stop | length')"
+    assert_eq "Stop の内容" "$(canonical "$expected_codex_stop")" \
+        "$(jq_codex_hooks -S -c '.hooks.Stop')"
+else
+    skip "jq が使えない"
+fi
+
+start_test ".codex/user-hooks.json の ~/.agents/ で始まる command が指すスクリプトが、リポジトリに実行権限付きで実在する"
+if [ "$jq_usable" = "1" ]; then
+    codex_repo_command_count=0
+    # 1 行に 1 つ、~/.agents/ を除いたリポジトリ内の相対パスを出す。
+    # jq の失敗時はエラー文をパスとして数えないよう、終了コードで分ける。
+    if codex_repo_commands="$(jq_codex_hooks -r '[.hooks | .. | objects | .command? | strings
+        | select(startswith("~/.agents/")) | ltrimstr("~/.agents/")] | .[]')"; then
+        while IFS= read -r rel; do
+            [ -n "$rel" ] || continue
+            codex_repo_command_count=$((codex_repo_command_count + 1))
+            assert_true "$rel が通常ファイルとして存在し、実行権限がある" \
+                "$([ -f "$repo_root/$rel" ] && [ -x "$repo_root/$rel" ] && echo 1 || echo 0)" \
+                "path: $repo_root/$rel"
+        done <<EOF
+$codex_repo_commands
+EOF
+    else
+        fail "user-hooks.json から command を取り出せる" "$codex_repo_commands"
+    fi
+    # 収集が壊れて 0 件になると上のループは素通りするため、件数も固定する。
+    assert_eq "command のうち ~/.agents/ で始まるものの件数" "$expected_codex_repo_commands" "$codex_repo_command_count"
+else
+    skip "jq が使えない"
+fi
+
+# ---------------------------------------------------------------------------
 # 事後スナップショット比較
 # ---------------------------------------------------------------------------
 
-start_test "テスト実行を通じて settings.json が変化しない"
-assert_eq "settings.json のハッシュが実行前後で一致" "$settings_before" "$(snapshot_settings)"
+start_test "テスト実行を通じて settings.json と .codex/user-hooks.json が変化しない"
+assert_eq "settings.json と user-hooks.json のハッシュが実行前後で一致" "$settings_before" "$(snapshot_settings)"
 
 # ---------------------------------------------------------------------------
 printf '\n---------------------------------------------\n'

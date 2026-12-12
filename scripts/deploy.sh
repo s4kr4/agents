@@ -113,6 +113,10 @@ mkdir -p "$HOME/.codex/skills"
 
 deploy_skills "$AGENTSPATH/.codex/skills" "$HOME/.codex/skills"
 
+# The repository keeps it as user-hooks.json, not hooks.json: Codex also reads
+# <project>/.codex/hooks.json, so opening this repository would run every hook twice.
+link_file "$AGENTSPATH/.codex/user-hooks.json" "$HOME/.codex/hooks.json"
+
 echo "==> Codex skills deployed!"
 
 echo "==> Deploying local bin..."
