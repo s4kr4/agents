@@ -1052,6 +1052,194 @@ class TestNulCharacters(PlanReviewHarness):
         self.assertEqual(len(self.reviewer_calls("codex")), 1)
 
 
+class TestBlankRequest(PlanReviewHarness):
+    """元の指示に空白以外の文字が無いと照合の相手が無いため、審査役に回さず人の判断に回す。
+
+    空白は LC_ALL=C の [:space:]（スペース・タブ・LF・CR・VT・FF）で、全角空白（U+3000）は含まない。
+    審査役はどの場合も approve を返す設定にし、起動されれば承認に進む状態で確かめる。
+    """
+
+    BLANK_REQUESTS = (
+        ("空ファイル", ""),
+        ("スペースだけ", "   "),
+        ("タブだけ", "\t\t"),
+        ("LF だけ", "\n"),
+        ("CRLF だけ", "\r\n\r\n"),
+        ("空白と改行の混在", " \t\n\r\n \t \n"),
+    )
+    NON_BLANK_REQUESTS = (
+        ("ASCII の 1 文字", "x"),
+        ("多バイトの 1 文字", "あ"),
+        ("空白と改行に囲まれた 1 文字", " \t\r\n x \r\n"),
+    )
+
+    def assert_reviewed(self, reviewer: str, request: str, session: str) -> dict[str, str]:
+        """``request`` を渡すと審査役が 1 回起動され、指示がプロンプトに入り、approve になる。"""
+        before = len(self.reviewer_calls(reviewer))
+
+        decision = self.decision_of(
+            self.run_plan_review(VALID_PLAN, request, reviewer=reviewer, session=session)
+        )
+
+        calls = self.reviewer_calls(reviewer)
+        self.assertEqual(len(calls), before + 1, f"{reviewer} must be launched once")
+        self.assertIn(request.strip(" \t\r\n"), calls[-1].prompt)
+        self.assertEqual(decision["verdict"], "approve", decision)
+        return decision
+
+    def test_blank_request_escalates_without_launching_the_reviewer(self):
+        """元の指示が空ファイル・空白（スペース・タブ）と改行（LF・CRLF）だけなら、審査役を起動せず escalate になり、理由に元の指示を取り出せなかった旨が入る。"""
+        for reviewer in REVIEWER_NAMES:
+            self.reviewer_says(reviewer, "approve")
+            # 前提の観測: 同じ準備で指示に文字があれば審査役が起動され、承認に進む。
+            self.assert_reviewed(reviewer, "x", session=f"{reviewer}-control")
+            for label, request in self.BLANK_REQUESTS:
+                with self.subTest(審査役=reviewer, 指示=label):
+                    before = len(self.reviewer_calls(reviewer))
+
+                    run = self.run_plan_review(
+                        VALID_PLAN, request, reviewer=reviewer, session=f"{reviewer}-{label}"
+                    )
+
+                    decision = self.decision_of(run)
+                    self.assertEqual(run.stderr, "")
+                    self.assertEqual(decision["verdict"], "escalate", decision)
+                    self.assertIn("元の指示", decision["reason"])
+                    self.assertIn("取り出せ", decision["reason"])
+                    self.assertEqual(len(self.reviewer_calls(reviewer)), before)
+
+    def test_blank_request_leaves_one_escalate_line_in_the_decision_log(self):
+        """元の指示が空白と改行だけのとき、判定ログには escalate の行がちょうど 1 行増え、審査役・作成元・セッションが記録される。"""
+        for reviewer, source in (("codex", "claude"), ("claude", "codex")):
+            self.reviewer_says(reviewer, "approve")
+            for label, request in self.BLANK_REQUESTS:
+                with self.subTest(審査役=reviewer, 指示=label):
+                    session = f"log-{reviewer}-{label}"
+                    before = self.decision_log()
+
+                    run = self.run_plan_review(
+                        VALID_PLAN, request, reviewer=reviewer, session=session, source=source
+                    )
+
+                    self.assertEqual(self.verdict_of(run), "escalate")
+                    after = self.decision_log()
+                    self.assertEqual(after[: len(before)], before)
+                    self.assertEqual(len(after), len(before) + 1, after)
+                    entry = after[-1]
+                    self.assertEqual(entry.get("verdict"), "escalate")
+                    self.assertEqual(entry.get("reviewer"), reviewer)
+                    self.assertEqual(entry.get("source"), source)
+                    self.assertEqual(entry.get("session_id"), session)
+                    self.assertIn("元の指示", entry.get("reason", ""))
+
+    def test_request_with_a_single_character_is_reviewed(self):
+        """元の指示に空白以外の文字が 1 つでもあれば（ASCII・多バイト・空白に囲まれた 1 文字）、審査役が起動されて判定が進む。"""
+        for reviewer in REVIEWER_NAMES:
+            self.reviewer_says(reviewer, "approve")
+            for label, request in self.NON_BLANK_REQUESTS:
+                with self.subTest(審査役=reviewer, 指示=label):
+                    self.assert_reviewed(reviewer, request, session=f"{reviewer}-{label}")
+
+    def test_request_of_only_ideographic_spaces_is_reviewed(self):
+        """全角空白（U+3000）だけの元の指示は空白とみなさず、審査役が起動されて判定が進む。"""
+        ideographic_space = chr(0x3000)
+        for reviewer in REVIEWER_NAMES:
+            self.reviewer_says(reviewer, "approve")
+            for label, request in {
+                "全角空白 1 つ": ideographic_space,
+                "全角空白と改行": ideographic_space * 2 + "\r\n",
+            }.items():
+                with self.subTest(審査役=reviewer, 指示=label):
+                    before = len(self.reviewer_calls(reviewer))
+
+                    decision = self.decision_of(
+                        self.run_plan_review(
+                            VALID_PLAN, request, reviewer=reviewer, session=f"{reviewer}-{label}"
+                        )
+                    )
+
+                    calls = self.reviewer_calls(reviewer)
+                    self.assertEqual(len(calls), before + 1, f"{reviewer} must be launched once")
+                    self.assertIn(ideographic_space, calls[-1].prompt)
+                    self.assertEqual(decision["verdict"], "approve", decision)
+
+    def test_unreadable_request_check_escalates_without_launching_the_reviewer(self):
+        """空白だけかの判定で grep が失敗（終了コード 2 以上）したら、指示に文字があっても審査役を起動せず escalate になり、理由に元の指示のファイルを読めない旨が入る。"""
+        # Arrange: パターン [^[:space:]] での呼び出しだけを失敗させられる grep を PATH の先頭に置く。
+        # それ以外の grep は本物に渡す。
+        real_grep = shutil.which("grep", path=MINIMAL_PATH)
+        self.assertIsNotNone(real_grep)
+        grep_bin = self.root / "grep-bin"
+        fail_flag = self.config / "grep-fails"
+        attempts = self.records / "grep-non-space"
+        self.write_executable(
+            grep_bin / "grep",
+            f"""\
+for arg in "$@"; do
+  if [ "$arg" = '[^[:space:]]' ]; then
+    printf '%s\\n' "$*" >> {shlex.quote(str(attempts))}
+    [ -e {shlex.quote(str(fail_flag))} ] && exit 2
+    break
+  fi
+done
+exec {shlex.quote(str(real_grep))} "$@"
+""",
+        )
+        env = self.base_env(PATH=f"{grep_bin}:{self.base_env()['PATH']}")
+        request = "README の誤字を直して。"
+
+        for reviewer in REVIEWER_NAMES:
+            self.reviewer_says(reviewer, "approve")
+            with self.subTest(審査役=reviewer):
+                # 前提の観測: 同じ PATH で grep が成功すれば、判定にスタブが使われ、審査役が起動されて承認に進む。
+                if fail_flag.exists():
+                    fail_flag.rename(fail_flag.with_name(f"grep-fails-{reviewer}.discarded"))
+                before_attempts = (
+                    len(attempts.read_text("utf-8").splitlines()) if attempts.exists() else 0
+                )
+                before = len(self.reviewer_calls(reviewer))
+                control = self.decision_of(
+                    self.run_plan_review(
+                        VALID_PLAN,
+                        request,
+                        reviewer=reviewer,
+                        session=f"{reviewer}-grep-ok",
+                        env=env,
+                    )
+                )
+                self.assertEqual(control["verdict"], "approve", control)
+                self.assertEqual(len(self.reviewer_calls(reviewer)), before + 1)
+                self.assertTrue(attempts.exists(), "the grep stub was never used for the check")
+                after_control = len(attempts.read_text("utf-8").splitlines())
+                self.assertGreater(after_control, before_attempts)
+
+                # Act
+                fail_flag.write_text("", encoding="utf-8")
+                run = self.run_plan_review(
+                    VALID_PLAN,
+                    request,
+                    reviewer=reviewer,
+                    session=f"{reviewer}-grep-fails",
+                    env=env,
+                )
+
+                # Assert
+                decision = self.decision_of(run)
+                self.assertEqual(run.stderr, "")
+                self.assertEqual(decision["verdict"], "escalate", decision)
+                self.assertIn("元の指示のファイルを読めません", decision["reason"])
+                self.assertGreater(
+                    len(attempts.read_text("utf-8").splitlines()),
+                    after_control,
+                    "the failing grep was never asked to check the request",
+                )
+                self.assertEqual(
+                    len(self.reviewer_calls(reviewer)),
+                    before + 1,
+                    f"{reviewer} must not be launched",
+                )
+
+
 class TestDeviationSectionParsing(PlanReviewHarness):
     """「## 指示からの逸脱」節の見出しと本文の読み取り。審査役はどの場合も approve を返す。"""
 

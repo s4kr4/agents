@@ -197,6 +197,17 @@ esac
 { [ -f "$plan_file" ] && [ -r "$plan_file" ]; } || escalate "計画のファイルを読めません。"
 { [ -f "$request_file" ] && [ -r "$request_file" ]; } || escalate "元の指示のファイルを読めません。"
 
+# 照合する指示が無いと、審査役は計画が指示どおりかを判断できない。その判断をモデルに委ねず、人の確認へ回す。
+# 空白の判定は LC_ALL=C の [:space:] で行うため、全角空白（U+3000）などの多バイト文字は指示の文字として扱う。
+# grep の終了コードは 0 = 文字あり、1 = 空白だけ、それ以外 = 読み取りの失敗として区別する。
+grep -q -- '[^[:space:]]' "$request_file"
+request_status=$?
+if [ "$request_status" -eq 1 ]; then
+  escalate "元の指示を取り出せなかった（空か空白だけ）ため、計画と照合できません。人の判断に回します。"
+elif [ "$request_status" -ne 0 ]; then
+  escalate "元の指示のファイルを読めません。"
+fi
+
 # 判定ログから、審査した計画を後で特定できるようにする。
 plan_digest=$(sha256sum <"$plan_file") || escalate "計画のハッシュを計算できません。"
 plan_sha256=${plan_digest%% *}

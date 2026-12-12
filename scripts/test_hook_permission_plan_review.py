@@ -653,6 +653,45 @@ class TestThroughRealPlanReview(PermissionHookCase):
         self.assert_silent(run)
         self.assertEqual(len(self.reviewer_calls("codex")), 2)
 
+    def test_transcript_with_only_slash_command_lines_reaches_the_human(self):
+        """ユーザーの発言がスラッシュコマンドの行（<command-name>…）だけのトランスクリプトでは、codex を起動せず、フックは allow を出さず何も出力しない。"""
+        # Arrange
+        self.reviewer_says("codex", "approve")
+        self.assertEqual(self.single_json(self.run_hook(env=self.env())), self.expected_allow())
+        self.transcript = self.write_jsonl(
+            "transcript-command-only.jsonl",
+            [
+                {
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": "<local-command-caveat>注意書き</local-command-caveat>",
+                    },
+                    "isMeta": True,
+                },
+                {
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": "<command-name>/plan</command-name>"
+                        "<command-message>plan</command-message><command-args></command-args>",
+                    },
+                },
+            ],
+        )
+
+        # Act
+        run = self.run_hook(env=self.env())
+
+        # Assert
+        self.assert_silent(run)
+        self.assertEqual(run.stderr, "")
+        self.assertEqual(len(self.reviewer_calls("codex")), 1)
+        entries = self.decision_log()
+        self.assertEqual(len(entries), 2, entries)
+        self.assertEqual(entries[-1].get("verdict"), "escalate")
+        self.assertEqual(entries[-1].get("session_id"), SESSION_ID)
+
 
 if __name__ == "__main__":
     unittest.main()
