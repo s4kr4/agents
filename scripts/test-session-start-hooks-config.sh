@@ -10,8 +10,10 @@
 #   - 作業方針フック（このリポジトリの .claude/scripts/hook-session-start-philosophy.sh）が
 #     SessionStart に 1 件だけ登録され、matcher / type / command / timeout / statusMessage が仕様どおり
 #   - 既存の herdr エントリと、PreToolUse / PostToolUse の内容が変わらない
-#   - hooks に登録されているイベントは PostToolUse / PreToolUse / SessionStart の 3 つだけで、
-#     Stop フックはどのイベントにも登録されていない
+#   - 計画審査フック（hook-permission-plan-review.sh）が PermissionRequest に 1 件だけ登録され、
+#     matcher / type / command / timeout / statusMessage が仕様どおり
+#   - hooks に登録されているイベントは PermissionRequest / PostToolUse / PreToolUse / SessionStart の
+#     4 つだけで、Stop フックはどのイベントにも登録されていない
 #   - command が指すフック本体が、このリポジトリに実行権限付きで実在する
 #   - settings.json のどこにも hikidashi-mcp の clone のパスと HIKIDASHI_MCP_PATH が現れない
 #     （改名前の memory-mcp の clone のパスと MEMORY_MCP_PATH も同様）
@@ -83,8 +85,27 @@ expected_post_tool_use='[
   }
 ]'
 
+# 計画審査フック。ExitPlanMode の承認要求を審査役に回す。
+# 審査役の打ち切り（600 秒）より長くとり、外側で打ち切られて審査役が孤児化するのを防ぐ。
+# shellcheck disable=SC2088
+plan_review_command='~/.agents/.claude/scripts/hook-permission-plan-review.sh'
+plan_review_relative_path='.claude/scripts/hook-permission-plan-review.sh'
+expected_permission_request='[
+  {
+    "matcher": "ExitPlanMode",
+    "hooks": [
+      {
+        "type": "command",
+        "command": "~/.agents/.claude/scripts/hook-permission-plan-review.sh",
+        "timeout": 900,
+        "statusMessage": "計画を Codex が審査中..."
+      }
+    ]
+  }
+]'
+
 # hooks に登録してよいイベント名（jq の keys が返す昇順で並べる）。
-expected_hook_events='PostToolUse,PreToolUse,SessionStart'
+expected_hook_events='PermissionRequest,PostToolUse,PreToolUse,SessionStart'
 
 pass_count=0
 fail_count=0
@@ -281,6 +302,36 @@ else
     skip "jq が使えない"
 fi
 
+# ---------------------------------------------------------------------------
+# 計画審査フックの登録
+# ---------------------------------------------------------------------------
+
+start_test "PermissionRequest に ExitPlanMode を対象とする計画審査フックのエントリがちょうど 1 件だけある"
+# 件数と内容をまとめて固定する。matcher の拡大（全ツールの承認を審査に回す）や、
+# 審査役の打ち切りより短い timeout も、ここで不一致として現れる。
+if [ "$jq_usable" = "1" ]; then
+    assert_eq "PermissionRequest の型" "array" "$(jq_settings -r '.hooks.PermissionRequest | type')"
+    assert_eq "PermissionRequest の件数" "1" "$(jq_settings -r '.hooks.PermissionRequest | length')"
+    assert_eq "PermissionRequest の内容" "$(canonical "$expected_permission_request")" \
+        "$(jq_settings -S -c '.hooks.PermissionRequest')"
+else
+    skip "jq が使えない"
+fi
+
+start_test "計画審査フックの command が hooks 全体で 1 回だけ現れる"
+if [ "$jq_usable" = "1" ]; then
+    assert_eq "hook-permission-plan-review.sh を含む command の件数" "1" \
+        "$(jq_settings -r '[.hooks | .. | objects | .command? | strings
+            | select(contains("hook-permission-plan-review.sh"))] | length')"
+else
+    skip "jq が使えない"
+fi
+
+start_test "計画審査フックの command が指す本体がリポジトリに実行権限付きで実在する"
+assert_true "通常ファイルとして存在し、実行権限がある" \
+    "$([ -f "$repo_root/$plan_review_relative_path" ] && [ -x "$repo_root/$plan_review_relative_path" ] && echo 1 || echo 0)" \
+    "path: $repo_root/$plan_review_relative_path (command: $plan_review_command)"
+
 start_test "SessionStart のエントリは herdr と作業方針フックの 2 件だけである"
 # 個別のエントリの検査だけでは、3 件目のエントリが足されても気づけないため件数も固定する。
 if [ "$jq_usable" = "1" ]; then
@@ -302,7 +353,7 @@ else
     skip "jq が使えない"
 fi
 
-start_test "hooks に登録されているイベントは PostToolUse・PreToolUse・SessionStart のちょうど 3 つである"
+start_test "hooks に登録されているイベントは PermissionRequest・PostToolUse・PreToolUse・SessionStart のちょうど 4 つである"
 # hooks がオブジェクトでない場合、keys は jq のエラーになり、期待値との不一致として現れる。
 if [ "$jq_usable" = "1" ]; then
     assert_eq "hooks のキーの集合" "$expected_hook_events" \

@@ -160,3 +160,68 @@ Codex はリポジトリで管理せず、`~/.codex/hooks.json` の `hooks.Sessi
 取得と本文の組み立ては、どちらも `LLM_MEMORY_HOOK_TIMEOUT`（1〜8 の整数、既定5秒）の時間制限の内側で行います。範囲外・非整数の値は既定にフォールバックします。本文の組み立ては2,000字の上限で頭打ちになるため、記憶の件数が増えても時間は伸びません。Claude Code 側の hook timeout（10秒）より必ず短くしてあり、外側のタイムアウトで打ち切られて処理が孤児化するのを防ぎます。
 
 起動時に stdout・stderr へ出力する `BASH_ENV` 等のシェル設定があると、注入する JSON が壊れます。フックを使う端末ではそうした設定を避けてください。
+
+## 計画の相互審査
+
+Claude Code の計画は Codex が、Codex の計画は Claude が審査します。
+指示どおりの計画は人の確認を省き、指示から外れる計画だけを人が確認するための仕組みです。
+
+| 対象 | パス | 役割 |
+| --- | --- | --- |
+| 審査の本体 | `.claude/scripts/plan-review.sh` | 計画と元の指示を審査役の CLI に読み取り専用で渡し、承認・差し戻し・エスカレーションのいずれかを返す |
+| 判定基準 | `.claude/scripts/plan-review-prompt.md` | 審査役に渡す判定基準 |
+| Claude 側の接続 | `.claude/scripts/hook-permission-plan-review.sh` | `PermissionRequest`（`ExitPlanMode`）で起動し、Codex に審査させる |
+| Codex 側の接続 | `.claude/scripts/hook-codex-stop-plan-review.sh` | Stop で起動し、そのターンに計画があれば Claude に審査させる |
+
+判定ごとの扱いは次のとおりです。
+
+| 判定 | Claude の計画 | Codex の計画 |
+| --- | --- | --- |
+| 承認 | 承認画面を出さずに計画モードを抜け、auto mode に切り替わる | 判定を表示する。承認は人が「Implement this plan?」で行う |
+| 差し戻し | 指摘を返し、Claude が計画を直す | 指摘を返し、Codex が計画を直す |
+| エスカレーション | 通常の承認画面が出る | 判定を表示し、通常の選択肢が出る |
+
+Codex の計画を自動で承認しないのは、Codex 0.177 に、計画の承認をフックから行う手段が無いためです。
+
+承認の条件は狭くとっています。
+審査役の CLI が成功し、出力が JSON Schema に合い、判定が承認で、計画の `## 指示からの逸脱` の節が「なし」のときだけ承認します。
+タイムアウト（既定 600 秒、`PLAN_REVIEW_TIMEOUT` で変更）・CLI が無い・出力が壊れているなどの場合は、すべてエスカレーションになります。
+同じセッションでの差し戻しは 2 回までで、3 回目はエスカレーションになります。
+審査役にはプロンプトをコマンドの引数で渡すため、プロンプトが 128KiB（Linux の 1 引数あたりの上限）を超える計画は、審査せずにエスカレーションになります。
+
+判定は `${XDG_STATE_HOME:-~/.local/state}/plan-review/decisions.jsonl` に 1 行ずつ残ります（日時・セッション・審査役・判定・理由・計画のハッシュ）。
+自動で承認された計画を後から確かめるときに使います。
+ログに書けないときは、審査役が承認しても承認せずエスカレーションにするので、自動で承認された計画は必ずログに残ります。
+jq が無い場合とログに書けない場合のエスカレーションは記録されません。
+
+審査役は読み取り専用で起動します。
+計画本文は作成側のモデルが書いたもので信頼できないため、審査役に書き込みの手段を持たせません。
+
+- claude: 使えるツールを `Read,Grep,Glob` に絞り、MCP と settings（allow ルール・フック）を読み込まず、セッションも保存しません。
+- codex: `-s read-only` に加えて、ユーザー設定・アプリ連携・プラグインを読み込まず（MCP のツールはサンドボックスの外で動くため）、承認の要求は常に拒否します。作業ディレクトリは空の一時ディレクトリにして、プロジェクトの `.codex/config.toml` も読み込みません。
+
+審査役は環境変数 `PLAN_REVIEW_ACTIVE=1` を付けて起動し、2 本の接続スクリプトはこの変数があると何もしません。
+審査役の中で同じフックが動いて、審査が入れ子になるのを防ぐためです。
+
+Claude Code 側は `.claude/settings.json` の `PermissionRequest` に登録しており、`make deploy` でそのままデプロイされます。
+計画モードは対話型のセッションでだけ使えるため（`claude -p` には `ExitPlanMode` がありません）、審査が働くのも対話型のセッションだけです。
+
+Codex 側は、`~/.codex/hooks.json` の `hooks.Stop` 配列に、次のエントリを手動で追記します。
+
+```json
+{
+  "hooks": [
+    {
+      "type": "command",
+      "command": "/home/<ユーザー名>/.agents/.claude/scripts/hook-codex-stop-plan-review.sh",
+      "timeout": 900,
+      "statusMessage": "計画を Claude が審査中..."
+    }
+  ]
+}
+```
+
+追記後は Codex の `/hooks` で信頼を承認してください。
+フックの timeout（900 秒）は、審査役の打ち切り（600 秒）より長くしてあります。外側のタイムアウトで先に打ち切られると、審査役のプロセスが残るためです。
+
+実行には bash・jq・GNU coreutils の `timeout` と、審査役になる側の CLI（`codex` または `claude`）が必要です。

@@ -61,6 +61,19 @@
     "defaultMode": "auto"
   },
   "hooks": {
+    "PermissionRequest": [
+      {
+        "matcher": "ExitPlanMode",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.agents/.claude/scripts/hook-permission-plan-review.sh",
+            "timeout": 900,
+            "statusMessage": "計画を Codex が審査中..."
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "Write|Edit",
