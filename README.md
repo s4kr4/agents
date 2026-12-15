@@ -120,7 +120,7 @@ export HIKIDASHI_MCP_PATH=<clone の絶対パス>
 | --- | --- | --- |
 | SessionStart フック | `.claude/scripts/hook-session-start-philosophy.sh` | `philosophy` タグの記憶をセッション開始時に注入する（[作業方針の自動注入](#作業方針の自動注入)） |
 | Codex ラッパー | `scripts/codex-memory-*.sh` | codex の起動から終了までをセッションとして記録する |
-| スキル | `.claude/skills/` の `hikidashi`・`hikidashi-distill`・`hikidashi-doctor` | 日常操作・履歴からの知識抽出・診断 |
+| スキル | hikidashi-mcp リポジトリの `hikidashi`・`hikidashi-distill`・`hikidashi-doctor` | 日常操作・履歴からの知識抽出・診断 |
 
 いずれも `HIKIDASHI_MCP_PATH` が絶対パスで設定され、その先に CLI がある場合のみ動作します。壊れた設定や権限エラーを別 Vault への保存で回避しません。
 
