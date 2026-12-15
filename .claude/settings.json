@@ -68,8 +68,7 @@
           {
             "type": "command",
             "command": "~/.agents/.claude/scripts/hook-permission-plan-review.sh",
-            "timeout": 900,
-            "statusMessage": "計画を Codex が審査中..."
+            "timeout": 30
           }
         ]
       }
@@ -94,6 +93,17 @@
             "type": "command",
             "command": "~/.agents/.claude/scripts/hook-pre-boundary.sh",
             "statusMessage": "プロジェクト境界チェック中..."
+          }
+        ]
+      },
+      {
+        "matcher": "ExitPlanMode",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.agents/.claude/scripts/hook-pre-plan-review.sh",
+            "timeout": 900,
+            "statusMessage": "計画を Codex が審査中..."
           }
         ]
       }

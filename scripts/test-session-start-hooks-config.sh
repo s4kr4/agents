@@ -9,9 +9,11 @@
 # 検証する内容:
 #   - 作業方針フック（このリポジトリの .claude/scripts/hook-session-start-philosophy.sh）が
 #     SessionStart に 1 件だけ登録され、matcher / type / command / timeout / statusMessage が仕様どおり
-#   - 既存の herdr エントリと、PreToolUse / PostToolUse の内容が変わらない
-#   - 計画審査フック（hook-permission-plan-review.sh）が PermissionRequest に 1 件だけ登録され、
+#   - 既存の herdr エントリと、PreToolUse の境界チェック（Write|Edit）・PostToolUse の内容が変わらない
+#   - 計画審査フック（hook-pre-plan-review.sh）が PreToolUse に ExitPlanMode を対象として 1 件だけ登録され、
 #     matcher / type / command / timeout / statusMessage が仕様どおり
+#   - 計画の自動承認フック（hook-permission-plan-review.sh）が PermissionRequest に 1 件だけ登録され、
+#     matcher / type / command / timeout が仕様どおりで、statusMessage を持たない
 #   - hooks に登録されているイベントは PermissionRequest / PostToolUse / PreToolUse / SessionStart の
 #     4 つだけで、Stop フックはどのイベントにも登録されていない
 #   - command が指すフック本体が、このリポジトリに実行権限付きで実在する
@@ -66,18 +68,33 @@ herdr_entry='{
   ]
 }'
 
-expected_pre_tool_use='[
-  {
-    "matcher": "Write|Edit",
-    "hooks": [
-      {
-        "type": "command",
-        "command": "~/.agents/.claude/scripts/hook-pre-boundary.sh",
-        "statusMessage": "プロジェクト境界チェック中..."
-      }
-    ]
-  }
-]'
+pre_boundary_entry='{
+  "matcher": "Write|Edit",
+  "hooks": [
+    {
+      "type": "command",
+      "command": "~/.agents/.claude/scripts/hook-pre-boundary.sh",
+      "statusMessage": "プロジェクト境界チェック中..."
+    }
+  ]
+}'
+
+# 計画審査フック。ExitPlanMode の呼び出しを審査役に回し、判定を PreToolUse の応答に写す。
+# 審査役の打ち切り（600 秒）より長くとり、外側で打ち切られて審査役が孤児化するのを防ぐ。
+# shellcheck disable=SC2088
+pre_plan_review_command='~/.agents/.claude/scripts/hook-pre-plan-review.sh'
+pre_plan_review_relative_path='.claude/scripts/hook-pre-plan-review.sh'
+pre_plan_review_entry='{
+  "matcher": "ExitPlanMode",
+  "hooks": [
+    {
+      "type": "command",
+      "command": "~/.agents/.claude/scripts/hook-pre-plan-review.sh",
+      "timeout": 900,
+      "statusMessage": "計画を Codex が審査中..."
+    }
+  ]
+}'
 
 expected_post_tool_use='[
   {
@@ -92,8 +109,8 @@ expected_post_tool_use='[
   }
 ]'
 
-# 計画審査フック。ExitPlanMode の承認要求を審査役に回す。
-# 審査役の打ち切り（600 秒）より長くとり、外側で打ち切られて審査役が孤児化するのを防ぐ。
+# 計画の自動承認フック。審査はせず、PreToolUse の審査が残した承認の記録を照らし合わせるだけなので、
+# 審査役の打ち切りに合わせた長い timeout も、審査中の表示も要らない。
 # shellcheck disable=SC2088
 plan_review_command='~/.agents/.claude/scripts/hook-permission-plan-review.sh'
 plan_review_relative_path='.claude/scripts/hook-permission-plan-review.sh'
@@ -104,8 +121,7 @@ expected_permission_request='[
       {
         "type": "command",
         "command": "~/.agents/.claude/scripts/hook-permission-plan-review.sh",
-        "timeout": 900,
-        "statusMessage": "計画を Codex が審査中..."
+        "timeout": 30
       }
     ]
   }
@@ -347,11 +363,28 @@ fi
 # 他の hooks の不変性
 # ---------------------------------------------------------------------------
 
-start_test "PreToolUse / PostToolUse の件数と内容が変わらない"
+start_test "PreToolUse は境界チェックと計画審査フックの 2 件だけである"
+# 個別のエントリの検査だけでは、3 件目のエントリが足されても気づけないため件数も固定する。
 if [ "$jq_usable" = "1" ]; then
-    assert_eq "PreToolUse の件数" "1" "$(jq_settings -r '.hooks.PreToolUse | length')"
-    assert_eq "PreToolUse の内容" "$(canonical "$expected_pre_tool_use")" \
-        "$(jq_settings -S -c '.hooks.PreToolUse')"
+    assert_eq "PreToolUse の型" "array" "$(jq_settings -r '.hooks.PreToolUse | type')"
+    assert_eq "PreToolUse の件数" "2" "$(jq_settings -r '.hooks.PreToolUse | length')"
+else
+    skip "jq が使えない"
+fi
+
+start_test "PreToolUse の境界チェック（Write|Edit）のエントリが内容を変えずにちょうど 1 件ある"
+if [ "$jq_usable" = "1" ]; then
+    # $e は jq の変数。
+    # shellcheck disable=SC2016
+    assert_eq "境界チェックのエントリと等しいエントリの件数" "1" \
+        "$(jq_settings -r --argjson e "$pre_boundary_entry" \
+            '[.hooks.PreToolUse[]? | select(. == $e)] | length')"
+else
+    skip "jq が使えない"
+fi
+
+start_test "PostToolUse の件数と内容が変わらない"
+if [ "$jq_usable" = "1" ]; then
     assert_eq "PostToolUse の件数" "1" "$(jq_settings -r '.hooks.PostToolUse | length')"
     assert_eq "PostToolUse の内容" "$(canonical "$expected_post_tool_use")" \
         "$(jq_settings -S -c '.hooks.PostToolUse')"
@@ -363,9 +396,38 @@ fi
 # 計画審査フックの登録
 # ---------------------------------------------------------------------------
 
-start_test "PermissionRequest に ExitPlanMode を対象とする計画審査フックのエントリがちょうど 1 件だけある"
-# 件数と内容をまとめて固定する。matcher の拡大（全ツールの承認を審査に回す）や、
-# 審査役の打ち切りより短い timeout も、ここで不一致として現れる。
+start_test "PreToolUse に ExitPlanMode を対象とする計画審査フックのエントリが仕様どおりちょうど 1 件ある"
+# matcher の拡大（全ツールの呼び出しを審査に回す）や、審査役の打ち切りより短い timeout も、
+# エントリ全体の等価比較で不一致として現れる。
+if [ "$jq_usable" = "1" ]; then
+    # $e は jq の変数。
+    # shellcheck disable=SC2016
+    assert_eq "計画審査フックのエントリと等しいエントリの件数" "1" \
+        "$(jq_settings -r --argjson e "$pre_plan_review_entry" \
+            '[.hooks.PreToolUse[]? | select(. == $e)] | length')"
+    assert_eq "matcher が ExitPlanMode の PreToolUse エントリの件数" "1" \
+        "$(jq_settings -r '[.hooks.PreToolUse[]? | select(type == "object" and .matcher == "ExitPlanMode")] | length')"
+else
+    skip "jq が使えない"
+fi
+
+start_test "計画審査フックの command が hooks 全体で 1 回だけ現れる"
+if [ "$jq_usable" = "1" ]; then
+    assert_eq "hook-pre-plan-review.sh を含む command の件数" "1" \
+        "$(jq_settings -r '[.hooks | .. | objects | .command? | strings
+            | select(contains("hook-pre-plan-review.sh"))] | length')"
+else
+    skip "jq が使えない"
+fi
+
+start_test "計画審査フックの command が指す本体がリポジトリに実行権限付きで実在する"
+assert_true "通常ファイルとして存在し、実行権限がある" \
+    "$([ -f "$repo_root/$pre_plan_review_relative_path" ] && [ -x "$repo_root/$pre_plan_review_relative_path" ] && echo 1 || echo 0)" \
+    "path: $repo_root/$pre_plan_review_relative_path (command: $pre_plan_review_command)"
+
+start_test "PermissionRequest に ExitPlanMode を対象とする計画の自動承認フックのエントリが、timeout 30・statusMessage なしでちょうど 1 件だけある"
+# 件数と内容をまとめて固定する。matcher の拡大（全ツールの承認を自動承認の対象にする）も、
+# ここで不一致として現れる。
 if [ "$jq_usable" = "1" ]; then
     assert_eq "PermissionRequest の型" "array" "$(jq_settings -r '.hooks.PermissionRequest | type')"
     assert_eq "PermissionRequest の件数" "1" "$(jq_settings -r '.hooks.PermissionRequest | length')"
@@ -375,7 +437,7 @@ else
     skip "jq が使えない"
 fi
 
-start_test "計画審査フックの command が hooks 全体で 1 回だけ現れる"
+start_test "計画の自動承認フックの command が hooks 全体で 1 回だけ現れる"
 if [ "$jq_usable" = "1" ]; then
     assert_eq "hook-permission-plan-review.sh を含む command の件数" "1" \
         "$(jq_settings -r '[.hooks | .. | objects | .command? | strings
@@ -384,7 +446,7 @@ else
     skip "jq が使えない"
 fi
 
-start_test "計画審査フックの command が指す本体がリポジトリに実行権限付きで実在する"
+start_test "計画の自動承認フックの command が指す本体がリポジトリに実行権限付きで実在する"
 assert_true "通常ファイルとして存在し、実行権限がある" \
     "$([ -f "$repo_root/$plan_review_relative_path" ] && [ -x "$repo_root/$plan_review_relative_path" ] && echo 1 || echo 0)" \
     "path: $repo_root/$plan_review_relative_path (command: $plan_review_command)"

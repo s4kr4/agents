@@ -1,4 +1,4 @@
-"""計画の相互審査（plan-review.sh と 2 本の接続フック）の契約テストが共有するハーネス。
+"""計画の相互審査（plan-review.sh と 3 本の接続フック）の契約テストが共有するハーネス。
 
 テストは HOME・TMPDIR・XDG_STATE_HOME・PLAN_REVIEW_STATE_DIR をすべて一時ディレクトリへ
 差し替え、環境を継承せずに実行する。審査役の CLI（codex / claude）は PATH の先頭に置く
@@ -9,6 +9,7 @@
 検査対象は環境変数で差し替えられる（変異試験用）:
   PLAN_REVIEW_TARGET                   : plan-review.sh
   PLAN_REVIEW_PROMPT_TARGET            : plan-review-prompt.md
+  HOOK_PRE_PLAN_REVIEW_TARGET          : hook-pre-plan-review.sh
   HOOK_PERMISSION_PLAN_REVIEW_TARGET   : hook-permission-plan-review.sh
   HOOK_CODEX_STOP_PLAN_REVIEW_TARGET   : hook-codex-stop-plan-review.sh
 """
@@ -44,6 +45,7 @@ def _target(variable: str, name: str) -> Path:
 
 PLAN_REVIEW = _target("PLAN_REVIEW_TARGET", "plan-review.sh")
 PROMPT_FILE = _target("PLAN_REVIEW_PROMPT_TARGET", "plan-review-prompt.md")
+PRE_HOOK = _target("HOOK_PRE_PLAN_REVIEW_TARGET", "hook-pre-plan-review.sh")
 PERMISSION_HOOK = _target("HOOK_PERMISSION_PLAN_REVIEW_TARGET", "hook-permission-plan-review.sh")
 CODEX_STOP_HOOK = _target("HOOK_CODEX_STOP_PLAN_REVIEW_TARGET", "hook-codex-stop-plan-review.sh")
 
@@ -497,8 +499,11 @@ exit "$({CAT} {config}/exit-code 2>/dev/null || printf 0)"
             self.skipTest(f"jq is available on {MINIMAL_PATH}; cannot build a PATH without jq")
         return path
 
-    def abort_if_environment_escapes_tree(self, env: dict[str, str]) -> None:
-        """実行前ガード: 隔離ツリーの外を指したまま、または本物の審査役が見える状態で起動しない。"""
+    def abort_if_environment_escapes_tree(self, env: dict[str, str], cwd: Path) -> None:
+        """実行前ガード: 隔離ツリーの外を指したまま、または本物の審査役が見える状態で起動しない。
+
+        相対パスは、対象が実際に解決する場所（作業ディレクトリ ``cwd`` からの相対）で判定する。
+        """
         problems = [
             f"{name}={env[name]}"
             for name in (
@@ -513,7 +518,7 @@ exit "$({CAT} {config}/exit-code 2>/dev/null || printf 0)"
             )
             if env.get(name)
             and env[name] != str(PLAN_REVIEW)
-            and not Path(env[name]).resolve().is_relative_to(self.root)
+            and not (Path(cwd) / env[name]).resolve().is_relative_to(self.root)
         ]
         if env.get("HOME") and Path(env["HOME"]).resolve() == REAL_HOME:
             problems.append("HOME is the real home directory")
@@ -599,7 +604,7 @@ exit "$({CAT} {config}/exit-code 2>/dev/null || printf 0)"
             os._exit(3)
         if not script.is_file():
             self.fail(f"script under test is missing: {script}")
-        self.abort_if_environment_escapes_tree(env)
+        self.abort_if_environment_escapes_tree(env, cwd)
         tmpdir_before = sorted(os.listdir(self.tmpdir))
         if stdin is not None:
             stdin_arg: int = subprocess.PIPE
@@ -789,3 +794,214 @@ def surrounding_lines(prompt: str, data: str) -> tuple[str, str]:
     opening = before[-1].strip() if before else ""
     closing = after[0].strip() if after else ""
     return opening, closing
+
+
+# -- Claude の ExitPlanMode にかかる 2 本のフック ---------------------------------
+#
+# PreToolUse（hook-pre-plan-review.sh）が審査し、approve なら承認の記録を書く。
+# PermissionRequest（hook-permission-plan-review.sh）はその記録を 1 回だけ使って自動承認する。
+# 承認の記録は <状態ディレクトリ>/approvals/<sha256(session_id)> にあり、中身は計画の sha256 の 1 行。
+
+CLAUDE_SESSION_ID = "5b0d3c1e-7a42-4f0e-9c1a-2e6f7d8b9a10"
+OTHER_SESSION_ID = "0c9f1e2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f"
+
+# escalate のとき PreToolUse の permissionDecisionReason の先頭に置く見出し。
+ESCALATE_REASON_HEADING = "計画の審査（Codex）: escalate（人の判断が必要）"
+
+# 状態ディレクトリが決まらない環境（ラベル, hook_env への上書き）。相対パスは作業ディレクトリ
+# （ExitPlanModeHookCase では workdir）から見た場所になるため、承認の記録の置き場所に使わない。
+UNRESOLVED_STATE_ENVIRONMENTS: tuple[tuple[str, dict[str, str | None]], ...] = (
+    ("PLAN_REVIEW_STATE_DIR が相対パス", {"PLAN_REVIEW_STATE_DIR": "relative-state"}),
+    ("PLAN_REVIEW_STATE_DIR が ~ で始まる", {"PLAN_REVIEW_STATE_DIR": "~/state"}),
+    (
+        "PLAN_REVIEW_STATE_DIR が無く XDG_STATE_HOME が相対パス",
+        {"PLAN_REVIEW_STATE_DIR": None, "XDG_STATE_HOME": "relative-xdg"},
+    ),
+    (
+        "PLAN_REVIEW_STATE_DIR も XDG_STATE_HOME も HOME も無い",
+        {"PLAN_REVIEW_STATE_DIR": None, "XDG_STATE_HOME": None, "HOME": None},
+    ),
+)
+CLAUDE_PLAN = plan_text(
+    "なし",
+    extra='引用 "x" と \\ と $(date) と `id` と ' + chr(0x2028) + " と 絵文字 \U0001f600",
+)
+
+REQUEST_FIRST = "README の誤字を直して。指示マーカー-A"
+ANSWER = "The user answered: 案 B で進める。回答マーカー-B"
+REQUEST_LAST = "テストも足して。指示マーカー-C"
+EXCLUDED_MARKERS = (
+    "メタ行マーカー",
+    "コマンド行マーカー",
+    "ローカルコマンド行マーカー",
+    "タスク通知マーカー",
+    "アシスタント発言マーカー",
+    "別ツールの結果マーカー",
+)
+
+
+def claude_transcript_lines() -> list[Any]:
+    """事前検証で実測した形に合わせた、合成の Claude Code トランスクリプト。"""
+
+    def user(content: Any, **extra: Any) -> dict[str, Any]:
+        return {"type": "user", "message": {"role": "user", "content": content}, **extra}
+
+    def assistant(content: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"type": "assistant", "message": {"role": "assistant", "content": content}}
+
+    return [
+        user("<local-command-caveat>メタ行マーカー</local-command-caveat>", isMeta=True),
+        user(REQUEST_FIRST),
+        user("<command-name>/plan</command-name>コマンド行マーカー"),
+        user("<local-command-stdout>ローカルコマンド行マーカー</local-command-stdout>"),
+        assistant(
+            [
+                {"type": "text", "text": "アシスタント発言マーカー"},
+                {"type": "tool_use", "id": "toolu_bash", "name": "Bash", "input": {}},
+            ]
+        ),
+        user(
+            [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_bash",
+                    "content": "別ツールの結果マーカー",
+                }
+            ]
+        ),
+        "{this line is broken",
+        assistant(
+            [{"type": "tool_use", "id": "toolu_ask", "name": "AskUserQuestion", "input": {}}]
+        ),
+        user([{"type": "tool_result", "tool_use_id": "toolu_ask", "content": ANSWER}]),
+        user("<task-notification>タスク通知マーカー</task-notification>"),
+        user(REQUEST_LAST),
+    ]
+
+
+class ExitPlanModeHookCase(PlanReviewHarness):
+    """ExitPlanMode の payload・2 本のフックの起動・承認の記録の読み書きを用意する土台。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.transcript = self.write_jsonl("transcript.jsonl", claude_transcript_lines())
+        self.tool_input: dict[str, Any] = {
+            "plan": CLAUDE_PLAN,
+            "planFilePath": str(self.root / "plans" / "plan.md"),
+        }
+
+    def payload(self, event: str = "PreToolUse", **changes: Any) -> dict[str, Any]:
+        """``event`` のフックが受け取る payload。``changes`` の値が None のキーは取り除く。"""
+        payload: dict[str, Any] = {
+            "session_id": CLAUDE_SESSION_ID,
+            "transcript_path": str(self.transcript),
+            "cwd": str(self.workdir),
+            "permission_mode": "plan",
+            "hook_event_name": event,
+            "tool_name": "ExitPlanMode",
+            "tool_input": self.tool_input,
+        }
+        if event == "PreToolUse":
+            payload["tool_use_id"] = "toolu_exit_plan_mode"
+        for key, value in changes.items():
+            if value is None:
+                payload.pop(key, None)
+            else:
+                payload[key] = value
+        return payload
+
+    def _run_hook(
+        self,
+        script: Path,
+        event: str,
+        payload: dict[str, Any] | str | None,
+        env: dict[str, str] | None,
+    ) -> Run:
+        if payload is None:
+            payload = self.payload(event)
+        data = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+        return self.run_script(script, [], env or self.hook_env(), stdin=data.encode("utf-8"))
+
+    def run_pre(
+        self, payload: dict[str, Any] | str | None = None, env: dict[str, str] | None = None
+    ) -> Run:
+        return self._run_hook(PRE_HOOK, "PreToolUse", payload, env)
+
+    def run_perm(
+        self, payload: dict[str, Any] | str | None = None, env: dict[str, str] | None = None
+    ) -> Run:
+        return self._run_hook(PERMISSION_HOOK, "PermissionRequest", payload, env)
+
+    # -- 承認の記録 ----------------------------------------------------------
+
+    def approvals_dir(self, state_dir: Path | None = None) -> Path:
+        return (state_dir or self.state_dir) / "approvals"
+
+    def approval_path(
+        self, session_id: str = CLAUDE_SESSION_ID, state_dir: Path | None = None
+    ) -> Path:
+        return self.approvals_dir(state_dir) / sha256_hex(session_id.encode("utf-8"))
+
+    def plan_sha(self, plan: str | None = None) -> str:
+        return sha256_hex((CLAUDE_PLAN if plan is None else plan).encode("utf-8"))
+
+    def write_approval(
+        self,
+        content: str | bytes,
+        session_id: str = CLAUDE_SESSION_ID,
+        state_dir: Path | None = None,
+    ) -> Path:
+        """承認の記録を直接置く（PermissionRequest 単体の検証用）。状態ディレクトリは 700。"""
+        path = self.approval_path(session_id, state_dir)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.parent.chmod(0o700)
+        path.parent.chmod(0o700)
+        if isinstance(content, str):
+            path.write_text(content, encoding="utf-8")
+        else:
+            path.write_bytes(content)
+        path.chmod(0o600)
+        return path
+
+    def assert_approval_records_plan(
+        self, plan: str | None = None, session_id: str = CLAUDE_SESSION_ID
+    ) -> None:
+        """承認の記録が、計画本文の UTF-8 バイト列の sha256（小文字 16 進）の 1 行であること。"""
+        path = self.approval_path(session_id)
+        self.assertTrue(path.is_file(), f"approval record is missing: {path}")
+        self.assertIn(
+            path.read_bytes(),
+            (self.plan_sha(plan).encode("ascii") + b"\n", self.plan_sha(plan).encode("ascii")),
+        )
+
+    def assert_no_approval(self, session_id: str = CLAUDE_SESSION_ID) -> None:
+        path = self.approval_path(session_id)
+        self.assertFalse(os.path.lexists(path), f"approval record must not exist: {path}")
+
+    def expected_allow(self) -> dict[str, Any]:
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PermissionRequest",
+                "decision": {
+                    "behavior": "allow",
+                    "updatedInput": self.tool_input,
+                    "updatedPermissions": [
+                        {"type": "setMode", "mode": "auto", "destination": "session"}
+                    ],
+                },
+            }
+        }
+
+    def pre_decision(self, run: Run, decision: str) -> dict[str, Any]:
+        """PreToolUse の応答が hookSpecificOutput だけを持ち、permissionDecision が ``decision`` であること。
+
+        戻り値は hookSpecificOutput の中身。
+        """
+        payload = self.single_json(run)
+        self.assertEqual(list(payload), ["hookSpecificOutput"], payload)
+        output = payload["hookSpecificOutput"]
+        self.assertIsInstance(output, dict)
+        self.assertEqual(output.get("hookEventName"), "PreToolUse", output)
+        self.assertEqual(output.get("permissionDecision"), decision, output)
+        self.assertIsInstance(output.get("permissionDecisionReason"), str, output)
+        return output

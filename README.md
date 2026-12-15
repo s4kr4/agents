@@ -155,7 +155,8 @@ Claude Code の計画は Codex が、Codex の計画は Claude が審査しま�
 | --- | --- | --- |
 | 審査の本体 | `.claude/scripts/plan-review.sh` | 計画と元の指示を審査役の CLI に読み取り専用で渡し、承認・差し戻し・エスカレーションのいずれかを返す |
 | 判定基準 | `.claude/scripts/plan-review-prompt.md` | 審査役に渡す判定基準 |
-| Claude 側の接続 | `.claude/scripts/hook-permission-plan-review.sh` | `PermissionRequest`（`ExitPlanMode`）で起動し、Codex に審査させる |
+| Claude 側の接続（審査） | `.claude/scripts/hook-pre-plan-review.sh` | `PreToolUse`（`ExitPlanMode`）で起動し、Codex に審査させる |
+| Claude 側の接続（承認） | `.claude/scripts/hook-permission-plan-review.sh` | `PermissionRequest`（`ExitPlanMode`）で起動し、直前の審査が承認した計画なら承認画面を出さずに承認する |
 | Codex 側の接続 | `.claude/scripts/hook-codex-stop-plan-review.sh` | Stop で起動し、そのターンに計画があれば Claude に審査させる |
 
 判定ごとの扱いは次のとおりです。
@@ -164,7 +165,7 @@ Claude Code の計画は Codex が、Codex の計画は Claude が審査しま�
 | --- | --- | --- |
 | 承認 | 承認画面を出さずに計画モードを抜け、auto mode に切り替わる | 判定を表示する。承認は人が「Implement this plan?」で行う |
 | 差し戻し | 指摘を返し、Claude が計画を直す | 指摘を返し、Codex が計画を直す |
-| エスカレーション | 通常の承認画面が出る | 判定を表示し、通常の選択肢が出る |
+| エスカレーション | 審査の理由を添えて、通常の承認画面が出る | 判定を表示し、通常の選択肢が出る |
 
 Codex の計画を自動で承認しないのは、Codex 0.177 に、計画の承認をフックから行う手段が無いためです。
 
@@ -186,10 +187,12 @@ jq が無い場合とログに書けない場合のエスカレーションは�
 - claude: 使えるツールを `Read,Grep,Glob` に絞り、MCP と settings（allow ルール・フック）を読み込まず、セッションも保存しません。
 - codex: `-s read-only` に加えて、ユーザー設定・アプリ連携・プラグインを読み込まず（MCP のツールはサンドボックスの外で動くため）、承認の要求は常に拒否します。作業ディレクトリは空の一時ディレクトリにして、プロジェクトの `.codex/config.toml` も読み込みません。
 
-審査役は環境変数 `PLAN_REVIEW_ACTIVE=1` を付けて起動し、2 本の接続スクリプトはこの変数があると何もしません。
+審査役は環境変数 `PLAN_REVIEW_ACTIVE=1` を付けて起動し、接続スクリプトはどれもこの変数があると何もしません。
 審査役の中で同じフックが動いて、審査が入れ子になるのを防ぐためです。
 
-Claude Code 側は `.claude/settings.json` の `PermissionRequest` に登録しており、`make deploy` でそのままデプロイされます。
+Claude Code 側は `.claude/settings.json` の `PreToolUse` と `PermissionRequest` に登録しており、`make deploy` でそのままデプロイされます。
+審査を `PreToolUse` で行うのは、計画の承認画面にフックの文言を出せるのが `PreToolUse` の `ask` の理由だけだからです（Claude Code v2.1.347 で確認。`PermissionRequest` の `systemMessage` は表示されません）。
+自動承認とモードの切り替えは `PermissionRequest` でしか行えないため、`PreToolUse` が承認した計画の sha256 を `${XDG_STATE_HOME:-~/.local/state}/plan-review/approvals/` に記録し、`PermissionRequest` がそれを 1 回だけ使って承認します。
 計画モードは対話型のセッションでだけ使えるため（`claude -p` には `ExitPlanMode` がありません）、審査が働くのも対話型のセッションだけです。
 
 Codex 側は `.codex/user-hooks.json` の `Stop` に登録済みです（[Codex のフック](#codex-のフック)）。
