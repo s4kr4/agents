@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash '/home/s4kr4/.codex/herdr-agent-state.sh' session",
+            "command": "if [ -f ~/.codex/herdr-agent-state.sh ]; then bash ~/.codex/herdr-agent-state.sh session; fi",
             "timeout": 10
           }
         ]

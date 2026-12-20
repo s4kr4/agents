@@ -207,7 +207,7 @@ Codex のユーザー層のフックは `.codex/user-hooks.json` で管理し、
 
 | イベント | フック |
 | --- | --- |
-| SessionStart | herdr の状態通知（端末固有のスクリプト `~/.codex/herdr-agent-state.sh`） |
+| SessionStart | herdr の状態通知（端末固有のスクリプト `~/.codex/herdr-agent-state.sh`。スクリプトが無い端末では何もしない） |
 | SessionStart | 作業方針の注入（[作業方針の自動注入](#作業方針の自動注入)） |
 | Stop | 計画の審査（[計画の相互審査](#計画の相互審査)） |
 

@@ -3,13 +3,22 @@
 #
 # 実行: scripts/test-session-start-hooks-config.sh
 #
-# 契約: 読み取り専用。settings.json・user-hooks.json にも作業ツリーにも一切書き込まない。
-# 最後に両ファイルのハッシュを実行前後で比較し、それを確かめる。
+# 契約: settings.json・user-hooks.json にも作業ツリーにも一切書き込まない。
+# 書き込むのは、herdr エントリの command を実行して確かめるために自分で作る一時ディレクトリだけで、
+# 終了時に消す。最後に両ファイルのハッシュを実行前後で比較し、それを確かめる。
 #
 # 検証する内容:
 #   - 作業方針フック（このリポジトリの .claude/scripts/hook-session-start-philosophy.sh）が
 #     SessionStart に 1 件だけ登録され、matcher / type / command / timeout / statusMessage が仕様どおり
-#   - 既存の herdr エントリと、PreToolUse の境界チェック（Write|Edit）・PostToolUse の内容が変わらない
+#   - herdr エントリの command が「スクリプトがあるときだけ実行する」形で、matcher / type / timeout は変わらない。
+#     PreToolUse の境界チェック（Write|Edit）・PostToolUse の内容が変わらない
+#   - herdr エントリの command はスクリプトを ~ で始まるパスで指し、どちらの設定ファイルにも
+#     /home/ で始まる herdr のパスが現れない
+#   - herdr エントリの command は、HOME の下にスクリプトが無いときは何も出力せず終了コード 0 で終わり、
+#     あるときは引数 session だけを付けて実行し、標準入力を渡し、終了コードをそのまま返す。
+#     HOME を別のディレクトリに変えると、そのディレクトリの下のスクリプトを実行する。
+#     設定から取り出した command を一字も変えずに、HOME を一時ディレクトリ内に向けて sh と bash で実行し、
+#     実機の ~/.claude/hooks や ~/.codex には触れない
 #   - 計画審査フック（hook-pre-plan-review.sh）が PreToolUse に ExitPlanMode を対象として 1 件だけ登録され、
 #     matcher / type / command / timeout / statusMessage が仕様どおり
 #   - 計画の自動承認フック（hook-permission-plan-review.sh）が PermissionRequest に 1 件だけ登録され、
@@ -57,12 +66,19 @@ HIKIDASHI_MCP_PATH
 worktrees/github.com/s4kr4/memory-mcp
 MEMORY_MCP_PATH'
 
+# herdr への状態通知のスクリプトの、HOME からの相対パス。端末ごとに置かれるもので、置かれていない端末もある。
+herdr_script_rel='.claude/hooks/herdr-agent-state.sh'
+codex_herdr_script_rel='.codex/herdr-agent-state.sh'
+
+# スクリプトが無い端末でセッション開始のたびにフックのエラーを出さないよう、
+# 存在するときだけ実行する。ユーザー名に依存しないよう ~ で指し、
+# 引用符の中では ~ が展開されないため、パスは引用符で囲まない。
 herdr_entry='{
   "matcher": "*",
   "hooks": [
     {
       "type": "command",
-      "command": "bash '"'"'/home/s4kr4/.claude/hooks/herdr-agent-state.sh'"'"' session",
+      "command": "if [ -f ~/.claude/hooks/herdr-agent-state.sh ]; then bash ~/.claude/hooks/herdr-agent-state.sh session; fi",
       "timeout": 10
     }
   ]
@@ -131,12 +147,12 @@ expected_permission_request='[
 expected_hook_events='PermissionRequest,PostToolUse,PreToolUse,SessionStart'
 
 # Codex のユーザー層のフック定義（.codex/user-hooks.json）の期待値。
-# herdr は端末固有の絶対パスのまま、matcher を持たない。
+# herdr は matcher を持たない。Claude 側と同じく、~ で指したスクリプトが存在するときだけ実行する。
 codex_herdr_entry='{
   "hooks": [
     {
       "type": "command",
-      "command": "bash '"'"'/home/s4kr4/.codex/herdr-agent-state.sh'"'"' session",
+      "command": "if [ -f ~/.codex/herdr-agent-state.sh ]; then bash ~/.codex/herdr-agent-state.sh session; fi",
       "timeout": 10
     }
   ]
@@ -229,6 +245,40 @@ codex_hooks="$repo_root/.codex/user-hooks.json"
 # command の "~/.agents/" はこのリポジトリを指す。
 hook_file="$repo_root/$hook_relative_path"
 
+# herdr エントリの command を実行する作業領域。
+# 作業領域は、mktemp の終了コードと返したパスを確かめてから使い、消す trap はそのあとに張る。
+# 確かめずに進むと、mktemp が失敗したときに作業領域が空文字列や実行中のディレクトリになり、
+# 終了時の rm -rf がルート直下の相対パスや実行中のディレクトリを消すため。
+if ! work="$(mktemp -d)"; then
+    fatal "mktemp -d が失敗した（TMPDIR=${TMPDIR:-未設定}）"
+fi
+# cd "" は失敗せず実行中のディレクトリに留まるため、空文字列は解決より前に弾く。
+[ -n "$work" ] || fatal "mktemp が空のパスを返した"
+work_tmp_root="$(cd -- "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P)" ||
+    fatal "一時ディレクトリを解決できない: ${TMPDIR:-/tmp}"
+work_real="$(cd -- "$work" 2>/dev/null && pwd -P)" ||
+    fatal "mktemp が返したパスを解決できない: $work"
+# 区切りの / まで含めて照合し、/tmp/a と /tmp/ab を取り違えない。TMPDIR そのものも弾く。
+case "$work_real" in
+    "$work_tmp_root"/?*) ;;
+    *) fatal "一時ディレクトリの配下にない: $work_real" ;;
+esac
+# 作業領域が実行中のディレクトリやリポジトリのルートと一致するか、その上位にあれば、
+# 消したときにそれらも消えるため使わない。
+for work_keep in "$(pwd -P)" "$repo_root"; do
+    case "$work_keep/" in
+        "$work_real"/*) fatal "消してはいけないディレクトリと一致するか、その上位にある: $work_real（$work_keep）" ;;
+    esac
+done
+# 作業領域の下を HOME として command を実行し、スタブの中にも記録先のパスを単引用符で埋め込む。
+# 想定する HOME は空白・グロブ文字・引用符を含まない絶対パスなので、作業領域もそれに限る。
+case "$work_real" in
+    *[!A-Za-z0-9/._-]*) fatal "作業領域のパスに、HOME として想定しない文字がある: $work_real" ;;
+esac
+work="$work_real"
+trap 'rm -rf "$work"' EXIT
+case_seq=0
+
 # 検査対象のファイルのバイト列。ファイルが無い場合も、比較が空文字列同士で
 # 素通りしないよう明示的な値を返す。
 snapshot_file() {
@@ -305,7 +355,7 @@ else
     skip "jq が使えない"
 fi
 
-start_test "SessionStart に herdr エントリが内容を変えずにちょうど 1 件残っている"
+start_test "SessionStart に、スクリプトがあるときだけ実行する herdr エントリが、matcher \"*\"・timeout 10 のままちょうど 1 件ある"
 if [ "$jq_usable" = "1" ]; then
     # $e は jq の変数。
     # shellcheck disable=SC2016
@@ -516,6 +566,17 @@ else
     fail "settings.json が無い" "path: $settings"
 fi
 
+start_test "settings.json と .codex/user-hooks.json のどちらにも /home/ で始まる herdr のパスが現れない"
+# jq を通さず生のバイト列を見る: ユーザー名を直書きした絶対パスが、どのキーにも残っていないことを確かめる。
+for herdr_config in "$settings" "$codex_hooks"; do
+    if [ -f "$herdr_config" ]; then
+        assert_eq "$herdr_config で /home/ に続けて herdr を含む行の数" "0" \
+            "$(grep -c -E -- '/home/[^"]*herdr' "$herdr_config" || true)"
+    else
+        fail "設定ファイルが無い" "path: $herdr_config"
+    fi
+done
+
 start_test "リポジトリに .codex/hooks.json が存在しない"
 # -e はリンク切れのシンボリックリンクを見逃すため -L も確かめる。
 assert_true ".codex/hooks.json が無い" \
@@ -551,7 +612,7 @@ else
     skip "jq が使えない"
 fi
 
-start_test ".codex/user-hooks.json の SessionStart に、matcher を持たない herdr のエントリが仕様どおりちょうど 1 件ある"
+start_test ".codex/user-hooks.json の SessionStart に、スクリプトがあるときだけ実行する herdr のエントリが、matcher を持たず timeout 10 のままちょうど 1 件ある"
 if [ "$jq_usable" = "1" ]; then
     # $e は jq の変数。
     # shellcheck disable=SC2016
@@ -605,6 +666,214 @@ EOF
     # 収集が壊れて 0 件になると上のループは素通りするため、件数も固定する。
     assert_eq "command のうち ~/.agents/ で始まるものの件数" "$expected_codex_repo_commands" "$codex_repo_command_count"
 else
+    skip "jq が使えない"
+fi
+
+# ---------------------------------------------------------------------------
+# herdr エントリの command の振る舞い
+# ---------------------------------------------------------------------------
+# 設定から取り出した command を一字も変えずに、HOME を作業領域内のディレクトリへ向けて
+# sh と bash で実行する。command が ~ で指すスクリプトは HOME の下に解決されるため、
+# HOME の下にスタブを置くかどうかで「スクリプトがある」「無い」の両方を作れる。
+# 実機のスクリプトを起動しないよう、command がスクリプトを ~ で始まるパスだけで指していることを
+# 確かめてから実行する。
+
+# hooks 全体から herdr のスクリプトを含む command をすべて取り出す（1 行に 1 つ）。
+# $1 は jq_settings か jq_codex_hooks。
+herdr_commands() {
+    "$1" -r '[.hooks | .. | objects | .command? | strings
+        | select(contains("herdr-agent-state.sh"))] | .[]'
+}
+
+# 新しいケース用の作業ディレクトリを作り、パスを出力する。
+# コマンド置換の中で呼ぶと連番の更新が呼び出し元に残らないため、
+# 呼び出し元で case_seq を進めてから呼ぶ。
+new_case_dir() {
+    mkdir "$work/case-$case_seq" && printf '%s\n' "$work/case-$case_seq"
+}
+
+# 受け取った引数・標準入力を記録し、指定の終了コードで終わるスタブを書く。
+# 呼ばれるたびに calls へ 1 行足し、呼ばれた回数を数えられるようにする。
+# $1: スタブのパス  $2: 記録先ディレクトリ  $3: 終了コード
+write_herdr_stub() {
+    {
+        printf '#!/bin/sh\n'
+        printf 'echo called >> '"'"'%s/calls'"'"'\n' "$2"
+        printf 'printf '"'"'%%s\\n'"'"' "$#" > '"'"'%s/args'"'"'\n' "$2"
+        # スタブの本文として "$@" と "$a" をそのまま書き出すため、展開させない。
+        # shellcheck disable=SC2016
+        printf 'for a in "$@"; do printf '"'"'%%s\\n'"'"' "$a"; done >> '"'"'%s/args'"'"'\n' "$2"
+        printf 'cat > '"'"'%s/stdin'"'"'\n' "$2"
+        printf 'exit %s\n' "$3"
+    } > "$1" && chmod +x "$1"
+}
+
+# HOME の下の所定の位置にスタブを置く。
+# $1: HOME  $2: HOME からの相対パス  $3: 記録先ディレクトリ  $4: 終了コード
+place_herdr_stub() {
+    mkdir -p "$(dirname "$1/$2")" "$3" && write_herdr_stub "$1/$2" "$3" "$4"
+}
+
+# HOME の下に、スクリプトの親ディレクトリだけを作る（スクリプトは置かない）。
+# $1: HOME  $2: HOME からの相対パス
+prepare_empty_home() {
+    mkdir -p "$(dirname "$1/$2")"
+}
+
+# command を一字も変えずに実行し、終了コードを出力する。
+# 環境は継承させず、HOME だけを作業領域内のディレクトリにして渡す。
+# $1: シェル  $2: command  $3: 標準入力のファイル  $4: HOME  $5: 標準出力・標準エラーの記録先ディレクトリ
+run_herdr_command() {
+    mkdir -p "$5"
+    env -i PATH="$PATH" HOME="$4" "$1" -c "$2" \
+        < "$3" > "$5/stdout" 2> "$5/stderr"
+    printf '%s\n' "$?"
+}
+
+# 記録先の calls の行数（スタブが呼ばれた回数）。calls が無ければ 0。
+herdr_call_count() {
+    if [ -f "$1/calls" ]; then
+        grep -c '' < "$1/calls"
+    else
+        printf '0\n'
+    fi
+}
+
+# フックが受け取る標準入力の例。複数行と非 ASCII を含め、途中で切れたら比較で現れるようにする。
+herdr_stdin="$work/herdr-stdin.json"
+printf '{"session_id":"abc","hook_event_name":"SessionStart","source":"startup"}\n2 行目の値\n' > "$herdr_stdin"
+
+# $1: 表示名  $2: jq_settings か jq_codex_hooks  $3: スクリプトの HOME からの相対パス
+check_herdr_command() {
+    local side="$1" reader="$2" rel="$3"
+    local commands command tilde_path rest runnable=1 not_runnable shell
+    local case_dir home other_home rc expected_rc
+
+    # command に書かれる文字列そのものと比較するため、~ は展開させない。
+    # shellcheck disable=SC2088
+    tilde_path="~/$rel"
+    not_runnable="command がスクリプトを $tilde_path だけで指していないため、実機のスクリプトを起動しないよう実行しない"
+
+    start_test "$side の herdr エントリの command がちょうど 1 つあり、スクリプトを ~ で始まるパスだけで指す"
+    if ! commands="$(herdr_commands "$reader")"; then
+        fail "command を取り出せる" "$commands"
+        runnable=0
+    fi
+    assert_eq "herdr-agent-state.sh を含む command の件数" "1" \
+        "$(printf '%s' "$commands" | grep -c '' || true)"
+    [ "$(printf '%s' "$commands" | grep -c '' || true)" = "1" ] || runnable=0
+    command="$(printf '%s\n' "$commands" | head -n 1)"
+    assert_true "command が空でない" \
+        "$([ -n "$command" ] && echo 1 || echo 0)"
+    [ -n "$command" ] || runnable=0
+    assert_true "command が $tilde_path を含む" \
+        "$(case "$command" in *"$tilde_path"*) echo 1 ;; *) echo 0 ;; esac)" \
+        "command: $command"
+    case "$command" in
+        *"$tilde_path"*) ;;
+        *) runnable=0 ;;
+    esac
+    # ~ で始まるパスをすべて取り除いても herdr のスクリプト名が残るなら、別の書き方の参照がある。
+    rest="${command//"$tilde_path"/}"
+    assert_true "command の中のスクリプトへの参照がすべて $tilde_path である" \
+        "$(case "$rest" in *herdr-agent-state.sh*) echo 0 ;; *) echo 1 ;; esac)" \
+        "command: $command"
+    case "$rest" in
+        *herdr-agent-state.sh*) runnable=0 ;;
+    esac
+
+    for shell in sh bash; do
+        if ! command -v "$shell" >/dev/null 2>&1 || [ "$("$shell" -c 'echo ok' 2>/dev/null)" != "ok" ]; then
+            skip "$shell が使えないため、$side の herdr エントリの command を $shell で実行できない"
+            continue
+        fi
+
+        start_test "$side の herdr エントリの command は、HOME の下にスクリプトが無いとき $shell で何も出力せず終了コード 0 で終わる"
+        if [ "$runnable" = "1" ]; then
+            case_seq=$((case_seq + 1))
+            case_dir="$(new_case_dir)" || fatal "ケースのディレクトリを作れない"
+            home="$case_dir/home"
+            prepare_empty_home "$home" "$rel" || fatal "HOME を作れない: $home"
+            # ディレクトリはあり、スクリプトだけが無い状態にする。
+            assert_true "HOME の下のスクリプトの位置に何も無く、その親ディレクトリはある" \
+                "$([ -d "$(dirname "$home/$rel")" ] && [ ! -e "$home/$rel" ] && [ ! -L "$home/$rel" ] && echo 1 || echo 0)" \
+                "path: $home/$rel"
+            rc="$(run_herdr_command "$shell" "$command" "$herdr_stdin" "$home" "$case_dir/run")"
+            assert_eq "終了コード" "0" "$rc"
+            assert_eq "標準出力" "" "$(cat "$case_dir/run/stdout")"
+            assert_eq "標準エラー" "" "$(cat "$case_dir/run/stderr")"
+        else
+            fail "$not_runnable" "command: $command"
+        fi
+
+        for expected_rc in 0 3; do
+            start_test "$side の herdr エントリの command は、HOME の下にスクリプトがあるとき $shell で引数 session だけを付けて実行し、標準入力を渡し、終了コード $expected_rc をそのまま返す"
+            if [ "$runnable" != "1" ]; then
+                fail "$not_runnable" "command: $command"
+                continue
+            fi
+            case_seq=$((case_seq + 1))
+            case_dir="$(new_case_dir)" || fatal "ケースのディレクトリを作れない"
+            home="$case_dir/home"
+            place_herdr_stub "$home" "$rel" "$case_dir/record" "$expected_rc" ||
+                fatal "スタブを書けない: $home/$rel"
+            rc="$(run_herdr_command "$shell" "$command" "$herdr_stdin" "$home" "$case_dir/run")"
+            assert_eq "終了コード" "$expected_rc" "$rc"
+            assert_eq "スクリプトが呼ばれた回数" "1" "$(herdr_call_count "$case_dir/record")"
+            # 1 行目が引数の個数、続く行が各引数。
+            assert_eq "スクリプトが受け取った引数" "1
+session" "$(cat "$case_dir/record/args" 2>&1)"
+            assert_true "スクリプトが受け取った標準入力がフックの標準入力とバイト単位で一致する" \
+                "$(cmp -s "$herdr_stdin" "$case_dir/record/stdin" && echo 1 || echo 0)" \
+                "stdin: $(cat "$case_dir/record/stdin" 2>&1)"
+        done
+
+        start_test "$side の herdr エントリの command は、HOME を別のディレクトリに変えると $shell でそのディレクトリの下のスクリプトを実行し、他の HOME のスクリプトは実行しない"
+        if [ "$runnable" != "1" ]; then
+            fail "$not_runnable" "command: $command"
+            continue
+        fi
+        # スタブを置いた HOME（終了コード 5）、置いていない HOME、別のスタブを置いた HOME（終了コード 6）を並べ、
+        # どの HOME で実行したかによって、呼ばれるスタブと終了コードが変わることを確かめる。
+        case_seq=$((case_seq + 1))
+        case_dir="$(new_case_dir)" || fatal "ケースのディレクトリを作れない"
+        home="$case_dir/home-with-stub"
+        other_home="$case_dir/home-with-other-stub"
+        place_herdr_stub "$home" "$rel" "$case_dir/record" 5 || fatal "スタブを書けない: $home/$rel"
+        place_herdr_stub "$other_home" "$rel" "$case_dir/other-record" 6 ||
+            fatal "スタブを書けない: $other_home/$rel"
+        prepare_empty_home "$case_dir/home-without-stub" "$rel" ||
+            fatal "HOME を作れない: $case_dir/home-without-stub"
+        assert_true "スタブを置いていない HOME の下のスクリプトの位置に何も無い" \
+            "$([ ! -e "$case_dir/home-without-stub/$rel" ] && [ ! -L "$case_dir/home-without-stub/$rel" ] && echo 1 || echo 0)" \
+            "path: $case_dir/home-without-stub/$rel"
+
+        rc="$(run_herdr_command "$shell" "$command" "$herdr_stdin" "$case_dir/home-without-stub" "$case_dir/run-without-stub")"
+        assert_eq "スタブを置いていない HOME で実行したときの終了コード" "0" "$rc"
+        assert_eq "スタブを置いていない HOME で実行したときの標準出力" "" "$(cat "$case_dir/run-without-stub/stdout")"
+        assert_eq "スタブを置いていない HOME で実行したときの標準エラー" "" "$(cat "$case_dir/run-without-stub/stderr")"
+        assert_eq "スタブを置いていない HOME で実行したとき、他の HOME のスタブが呼ばれた回数" "0 0" \
+            "$(herdr_call_count "$case_dir/record") $(herdr_call_count "$case_dir/other-record")"
+
+        rc="$(run_herdr_command "$shell" "$command" "$herdr_stdin" "$home" "$case_dir/run-with-stub")"
+        assert_eq "スタブを置いた HOME で実行したときの終了コード" "5" "$rc"
+        assert_eq "スタブを置いた HOME で実行したとき、その HOME と別の HOME のスタブが呼ばれた回数" "1 0" \
+            "$(herdr_call_count "$case_dir/record") $(herdr_call_count "$case_dir/other-record")"
+
+        rc="$(run_herdr_command "$shell" "$command" "$herdr_stdin" "$other_home" "$case_dir/run-with-other-stub")"
+        assert_eq "別のスタブを置いた HOME で実行したときの終了コード" "6" "$rc"
+        assert_eq "別のスタブを置いた HOME で実行したとき、最初の HOME と別の HOME のスタブが呼ばれた回数" "1 1" \
+            "$(herdr_call_count "$case_dir/record") $(herdr_call_count "$case_dir/other-record")"
+        assert_eq "別のスタブを置いた HOME のスクリプトが受け取った引数" "1
+session" "$(cat "$case_dir/other-record/args" 2>&1)"
+    done
+}
+
+if [ "$jq_usable" = "1" ]; then
+    check_herdr_command "settings.json" jq_settings "$herdr_script_rel"
+    check_herdr_command ".codex/user-hooks.json" jq_codex_hooks "$codex_herdr_script_rel"
+else
+    start_test "herdr エントリの command の振る舞い"
     skip "jq が使えない"
 fi
 

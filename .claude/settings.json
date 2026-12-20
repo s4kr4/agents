@@ -114,7 +114,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash '/home/s4kr4/.claude/hooks/herdr-agent-state.sh' session",
+            "command": "if [ -f ~/.claude/hooks/herdr-agent-state.sh ]; then bash ~/.claude/hooks/herdr-agent-state.sh session; fi",
             "timeout": 10
           }
         ]
