@@ -4,11 +4,15 @@
 # 例外: ~/.claude/skills 配下と、このフックが属するリポジトリの .claude/skills 配下への書き込みは許可
 # 例外: ~/.claude/projects/*/memory/ 配下への書き込みは許可（auto memory 機能）
 # 例外: ${TMPDIR:-/tmp}/claude-<UID>/<スラグ>/<session_id>/ 配下への書き込みは許可（スクラッチパッド）
-# 例外: MSYS/Cygwin に限り ${TMPDIR:-/tmp}/claude/<スラグ>/<session_id>/ 配下も許可
+# 例外: ${TMPDIR:-/tmp}/claude-<UID>/s/<数字だけの ID>/scratchpad/ 配下への書き込みは許可（数字の ID 形式のスクラッチパッド）
+#       この ID は session_id から導けないため、セッションとは突き合わせず形だけで判定する
+#       （UID の絞り込みは残るが、同じユーザーの別セッションのスクラッチパッドには書ける）
+# 例外: MSYS/Cygwin に限り、上の 2 つの形を UID 成分の無い基点 ${TMPDIR:-/tmp}/claude/ でも許可
 #       （Windows の一時ディレクトリはユーザーごとに分かれるため Claude Code は UID 成分の
 #         無い基点を使う。共有される POSIX の /tmp では UID 成分が基点の先置きを防ぐので通さない）
 # 想定する file_path の表記は POSIX 絶対パスと、MSYS/Cygwin に限りドライブ絶対パスだけ。
 # それ以外（先頭に区切り / か円記号が 2 つ並ぶ UNC などの表記・ドライブ相対・相対パス）は、どの例外よりも先に拒否する
+# 制御文字（C0 と DEL）を含む file_path も、どの例外よりも先に拒否する
 # 基点（CLAUDE_PROJECT_DIR・HOME など）が正規化してファイルシステムのルート（/、MSYS/Cygwin では
 # ドライブのルート /<英字> も）になる場合、その基点は許可に使わない
 #
@@ -64,6 +68,27 @@ esac
 if [ "$is_msys" = yes ] && ! command -v cygpath >/dev/null 2>&1; then
   fail_closed "cygpath を実行できないため、書き込みを拒否しました。MSYS/Cygwin では cygpath を PATH に入れてください"
 fi
+
+# コマンド置換は末尾の改行と NUL を落とすため、取り出した値はペイロードの file_path と同じとは限らない
+# （改行で終わる名前のリンクが、改行の無い別のパスとして判定される。改行だけの値は空になる）。
+# 食い違ったパスを判定して許可しないよう、値を取り出す前に jq の中で制御文字（C0 と DEL）を検出する。
+# 正規表現ではなくコードポイントで比べる（NUL を含むパターンの扱いを正規表現エンジンに委ねない）
+if ! has_control=$(printf '%s' "$payload" | jq -r '.tool_input.file_path // empty
+    | if type == "string" then any(explode[]; . < 32 or . == 127) else false end' 2>/dev/null); then
+  deny "入力JSONの解析に失敗しました"
+fi
+# 空は file_path が無い場合。true / false 以外の値は判定できなかったものとして拒否する（fail-closed）
+case "$has_control" in
+  true)
+    # 理由に載せるパスも jq の中で制御文字を除く。NUL を含む値をコマンド置換で受けると bash が
+    # stderr に警告を出すため。失敗しても理由が空になるだけで、拒否は維持される
+    f_safe=$(printf '%s' "$payload" | jq -r '.tool_input.file_path
+        | [explode[] | select(. >= 32 and . != 127)] | implode' 2>/dev/null) || f_safe=""
+    deny "制御文字を含むパスをブロック: ${f_safe}"
+    ;;
+  false|'') ;;
+  *) deny "入力JSONの解析に失敗しました" ;;
+esac
 
 if ! f=$(printf '%s' "$payload" | jq -r '.tool_input.file_path // empty' 2>/dev/null); then
   deny "入力JSONの解析に失敗しました"
@@ -248,6 +273,33 @@ scratchpad_allows() {
 }
 
 if scratchpad_allows "$real_scratch" || scratchpad_allows "$real_scratch_shared_tmp"; then
+  exit 0
+fi
+
+# <基点>/s/<数字だけの ID>/scratchpad/<1 つ以上の要素> の形だけを許可する
+numeric_scratchpad_allows() {
+  local base=$1 rest id
+  [ -n "$base" ] || return 1
+  case "$real_f" in
+    "$base"/s/*) ;;
+    *) return 1 ;;
+  esac
+  rest=${real_f#"$base"/s/}
+  id=${rest%%/*}
+  # glob の * は / をまたぐため、要素を切り出してから 1 つずつ確かめる。
+  # LC_ALL=C のもとで [!0-9] はバイト単位で効き、全角数字などの多バイト文字も数字以外として弾く
+  case "$id" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  # "$id" はクォートによりリテラル扱い。scratchpad の後ろに / を要求し、
+  # ディレクトリそのものと scratchpad-x のような兄弟を含めない
+  case "$rest" in
+    "$id"/scratchpad/?*) return 0 ;;
+  esac
+  return 1
+}
+
+if numeric_scratchpad_allows "$real_scratch" || numeric_scratchpad_allows "$real_scratch_shared_tmp"; then
   exit 0
 fi
 

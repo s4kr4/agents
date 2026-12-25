@@ -2,8 +2,9 @@
 """hook-pre-boundary.sh（書き込み先を検査する PreToolUse フック）の契約テスト。
 
 フックはプロジェクトルートを CLAUDE_PROJECT_DIR（未設定なら作業ディレクトリ）から、
-スクラッチパッドの位置を TMPDIR・実行ユーザーの UID・PreToolUse ペイロードの
-session_id から決める。テストは HOME・TMPDIR・CLAUDE_PROJECT_DIR をすべて一時
+スクラッチパッドの位置を TMPDIR・実行ユーザーの UID と、PreToolUse ペイロードの
+session_id または数字の ID を持つ決まった形から決める。
+テストは HOME・TMPDIR・CLAUDE_PROJECT_DIR をすべて一時
 ディレクトリへ差し替え、環境を継承せずに実行する。フックは読み出し専用だが、
 実環境が変化していないことを実行の前後で比較して確かめる。
 
@@ -62,12 +63,37 @@ RUN_DEADLINE_SECONDS = 30.0
 SESSION_ID = "d1373fcb-6a5f-4a04-8ea6-7925d5fd7cc3"
 OTHER_SESSION_ID = "0f2a91cc-5b3e-4d17-9a60-2c8e14b7f503"
 
+# s/<数字の ID>/scratchpad の形のスクラッチパッドで使う ID。session_id とは対応しない。
+NUMERIC_ID = "528449447533"
+OTHER_NUMERIC_ID = "639550558644"
+# 実際の /tmp を基点にする判定で使う、実在しない ID。
+UNUSED_NUMERIC_ID = "000000000000000000000000"
+
 # 有無を切り替えて検証する依存コマンド。同じディレクトリにある他のコマンドを残したまま
 # これらだけを外すため、PATH は実在するコマンドを呼び直すラッパーだけで組み立てる。
 SWITCHED_COMMANDS = frozenset({"jq", "realpath", "grealpath"})
 
-# フックの出力に現れてはならない文字（C0 制御文字）。
-CONTROL_CHARACTERS = frozenset(chr(code) for code in range(0x20))
+# file_path に含まれていれば拒否され、フックの出力にも現れてはならない文字（C0 制御文字と DEL）。
+CONTROL_CHARACTERS = frozenset(chr(code) for code in (*range(0x20), 0x7F))
+
+# [0-9] が ASCII 以外の数字にも一致しうるロケールの候補。一致するかどうかは、名前ではなく
+# シェルで実際に照合して決める（en_US.UTF-8 は glibc の bash 5.2 で一致し、ja_JP.UTF-8 は一致しない）。
+DIGIT_RANGE_LOCALES = ("en_US.UTF-8", "ja_JP.UTF-8")
+
+# パスの末尾に付く改行。シェルのコマンド置換は末尾の改行をいくつあっても落とす。
+LINE_ENDINGS = {
+    "a line feed": chr(10),
+    "two line feeds": chr(10) * 2,
+    "a carriage return and a line feed": chr(13) + chr(10),
+}
+
+# ロケールを渡す変数の組。[0-9] の範囲は文字の解釈（LC_CTYPE）と照合順序（LC_COLLATE）の
+# 両方で決まり、LC_CTYPE だけでは ASCII 以外の数字に一致しないため、LC_COLLATE と組にする。
+LOCALE_VARIABLES = {
+    "LC_ALL": ("LC_ALL",),
+    "LC_CTYPE and LC_COLLATE": ("LC_CTYPE", "LC_COLLATE"),
+    "LANG": ("LANG",),
+}
 
 # 表記そのものを理由に拒否したときの理由文に含まれる語。
 UNSUPPORTED_NOTATION_REASON = "対応していないパス表記"
@@ -117,7 +143,11 @@ BASH_PATH = shutil.which("bash")
 
 
 def _bash(
-    script: str, *args: str, cwd: str | Path | None = None, stdin: str | None = None
+    script: str,
+    *args: str,
+    cwd: str | Path | None = None,
+    stdin: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     assert BASH_PATH is not None
     return subprocess.run(
@@ -126,13 +156,18 @@ def _bash(
         text=True,
         cwd=None if cwd is None else str(cwd),
         input=stdin,
+        env=env,
     )
 
 
 def _bash_out(
-    script: str, *args: str, cwd: str | Path | None = None, stdin: str | None = None
+    script: str,
+    *args: str,
+    cwd: str | Path | None = None,
+    stdin: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> str:
-    result = _bash(script, *args, cwd=cwd, stdin=stdin)
+    result = _bash(script, *args, cwd=cwd, stdin=stdin, env=env)
     if result.returncode != 0:
         raise RuntimeError(f"bash -c {script!r} failed ({result.returncode}): {result.stderr!r}")
     return result.stdout.strip()
@@ -420,8 +455,15 @@ class HookPreBoundaryTestBase(unittest.TestCase):
     # -- fixtures ----------------------------------------------------------
 
     def scratchpad_for(self, session_id: str, *, uid: int | None = None) -> Path:
-        base = self.tmpdir / f"claude-{CURRENT_UID if uid is None else uid}"
-        return base / self.slug / session_id / "scratchpad"
+        return self.claude_base(uid=uid) / self.slug / session_id / "scratchpad"
+
+    def claude_base(self, *, uid: int | None = None) -> Path:
+        return self.tmpdir / f"claude-{CURRENT_UID if uid is None else uid}"
+
+    def numeric_scratchpad_for(
+        self, numeric_id: str = NUMERIC_ID, *, uid: int | None = None
+    ) -> Path:
+        return self.claude_base(uid=uid) / "s" / numeric_id / "scratchpad"
 
     def make_stub(self, directory: Path, name: str, body: str) -> Path:
         directory.mkdir(parents=True, exist_ok=True)
@@ -680,6 +722,34 @@ class HookPreBoundaryTestBase(unittest.TestCase):
         reason = self.assert_path_denied(file_path, **kwargs)
         self.assertIn(UNSUPPORTED_NOTATION_REASON, reason)
 
+    def assert_well_formed_numeric_scratchpad_is_allowed(
+        self, *, env: dict[str, str] | None = None
+    ) -> None:
+        """拒否の対照として、正しい形の数字の ID のスクラッチパッドが許可されること。
+
+        これが成り立たないと、数字の ID の形をすべて拒否するフックでも拒否側のケースが通る。
+        """
+        with self.subTest(case="control: the well-formed path is allowed"):
+            self.assert_path_allowed(self.numeric_scratchpad_for() / "note.md", env=env)
+
+    # -- locale probe ------------------------------------------------------
+
+    def shell_reads_as_digits(self, value: str, env: dict[str, str]) -> bool:
+        """env で起動したシェルの [!0-9] が、value を数字だけの文字列として扱うか。
+
+        照合できなかった場合を「扱わない」と取り違えないよう、どちらの結果も語で受け取り、
+        それ以外の出力と 0 以外の終了コードは失敗にする。
+        """
+        script = "case \"$1\" in ''|*[!0-9]*) echo other ;; *) echo digits ;; esac"
+        answers = {
+            text: _bash_out(script, text, cwd=self.root, env=env)
+            for text in (NUMERIC_ID, "52a8", value)
+        }
+        self.assertEqual(answers[NUMERIC_ID], "digits", "the probe must accept ASCII digits")
+        self.assertEqual(answers["52a8"], "other", "the probe must reject a letter")
+        self.assertIn(answers[value], ("digits", "other"), "the probe gave no answer")
+        return answers[value] == "digits"
+
     # -- simulated platforms -----------------------------------------------
 
     def posix_shell_env(self) -> dict[str, str]:
@@ -797,7 +867,7 @@ class TestProjectRoot(HookPreBoundaryTestBase):
 
 
 class TestScratchpad(HookPreBoundaryTestBase):
-    """スクラッチパッドは TMPDIR・実行ユーザーの UID・session_id の 3 点で決まる。"""
+    """スラグを持つ形のスクラッチパッドは TMPDIR・実行ユーザーの UID・session_id で決まる。"""
 
     def test_allows_scratchpad_paths_of_the_current_session(self):
         # Arrange: TMPDIR が無い場合のベースはシェルから見た /tmp。実在しない位置を使う。
@@ -901,6 +971,239 @@ class TestScratchpad(HookPreBoundaryTestBase):
                 self.assert_path_denied(self.scratchpad / "note.md", **options)
 
 
+class TestNumericIdScratchpad(HookPreBoundaryTestBase):
+    """s/<数字の ID>/scratchpad/ の形のスクラッチパッドは、session_id ではなく形で決まる。
+
+    ID はペイロードの session_id と無関係に振られるため、セッションとの対応は確かめない。
+    拒否を確かめるテストは、1 要素だけ違う正しい形が許可されることも併せて確かめる。
+    """
+
+    def test_allows_paths_inside_the_scratchpad_regardless_of_the_session_id(self) -> None:
+        """数字の ID のスクラッチパッド配下への書き込みを、session_id と一致しなくても許可する。"""
+        # Arrange: TMPDIR が無い場合のベースはシェルから見た /tmp。実在しない位置を使う。
+        scratchpad = self.numeric_scratchpad_for()
+        fallback = f"{SHELL_TMP}/claude-{CURRENT_UID}/s/{UNUSED_NUMERIC_ID}/scratchpad"
+        self.assertFalse(
+            to_native(fallback).exists(),
+            f"the fallback probe must not touch existing data: {fallback}",
+        )
+        cases: list[tuple[str, str | Path, dict[str, str | None], tuple[str, ...]]] = [
+            ("a file in the scratchpad", scratchpad / "note.md", {}, ()),
+            ("a nested file", scratchpad / "nested" / "deeper" / "note.md", {}, ()),
+            (
+                "a path that normalizes back inside",
+                f"{self.posix(scratchpad)}/nested/../n.md",
+                {},
+                (),
+            ),
+            ("tmpdir unset", f"{fallback}/note.md", {"TMPDIR": None}, ()),
+            ("tmpdir empty", f"{fallback}/note.md", {}, ("TMPDIR",)),
+        ]
+
+        for label, target, overrides, empty_vars in cases:
+            with self.subTest(case=label):
+                # Act / Assert
+                self.assert_path_allowed(
+                    target,
+                    env=self.hook_env(**overrides),
+                    empty_vars=empty_vars,
+                    session_id=SESSION_ID,
+                )
+
+    def test_allows_a_numeric_id_of_any_length(self) -> None:
+        """ID が 1 桁以上の ASCII 数字なら、桁数を問わず許可する。"""
+        cases = {
+            "one digit": "7",
+            "zero": "0",
+            "leading zeros": "0089",
+            "every digit": "9876543210",
+            "twelve digits": NUMERIC_ID,
+            "beyond a 64-bit integer": "1234567890" * 3,
+        }
+        for label, numeric_id in cases.items():
+            with self.subTest(case=label):
+                # Act / Assert
+                self.assert_path_allowed(self.numeric_scratchpad_for(numeric_id) / "note.md")
+
+    def test_allows_the_scratchpad_when_the_payload_carries_no_session_id(self) -> None:
+        """session_id が無いペイロードでも、数字の ID のスクラッチパッドへの書き込みを許可する。"""
+        cases: dict[str, dict[str, object]] = {
+            "key missing": {"omit_session_id": True},
+            "null": {"session_id": None},
+            "empty string": {"session_id": ""},
+        }
+        for label, options in cases.items():
+            with self.subTest(case=label):
+                # Act / Assert
+                self.assert_path_allowed(self.numeric_scratchpad_for() / "note.md", **options)
+
+    def test_denies_an_id_that_is_not_made_of_ascii_digits_only(self) -> None:
+        """ID に ASCII 数字以外が含まれる場合は拒否する。"""
+        # Arrange
+        cases = {
+            "letters": "abc",
+            "leading letter": "a528",
+            "inner letter": "52a8",
+            "trailing letter": "528a",
+            "uuid": OTHER_SESSION_ID,
+            "minus sign": "-1",
+            "plus sign": "+1",
+            "decimal point": "1.5",
+            "leading space": " 528",
+            "inner space": "52 8",
+            "trailing space": "528 ",
+            "only a space": " ",
+            "hexadecimal": "0x1f",
+            "exponent": "1e3",
+            "glob star": "*",
+            "glob bracket": "[0-9]",
+            # 見分けのつかない文字があるため、ASCII 以外の数字はコードポイントから作る。
+            "fullwidth digits": "".join(chr(0xFF10 + digit) for digit in (1, 2, 3)),
+            "arabic-indic digits": "".join(chr(0x0660 + digit) for digit in (1, 2, 3)),
+            "superscript digit": "52" + chr(0x00B2),
+            "zero width space": "52" + chr(0x200B) + "8",
+        }
+        for segment in cases.values():
+            self.assertNotEqual(segment, SESSION_ID)
+        self.assert_well_formed_numeric_scratchpad_is_allowed()
+
+        for label, segment in cases.items():
+            with self.subTest(case=label):
+                # Act / Assert
+                self.assert_path_denied(self.numeric_scratchpad_for(segment) / "note.md")
+
+    def test_denies_non_ascii_digits_in_a_locale_that_reads_them_as_digits(self) -> None:
+        """[0-9] が ASCII 以外の数字にも一致するロケールで呼ばれても、それを含む ID は拒否する。"""
+        # Arrange
+        fullwidth = "".join(chr(0xFF10 + digit) for digit in (1, 2))
+        arabic_indic = "".join(chr(0x0660 + digit) for digit in (1, 2))
+        segments = {
+            "fullwidth digits": fullwidth,
+            "arabic-indic digits": arabic_indic,
+            "ascii digits then fullwidth digits": f"528{fullwidth}",
+            "arabic-indic digits then ascii digits": f"{arabic_indic}528",
+        }
+
+        for source, variables in LOCALE_VARIABLES.items():
+            envs = {
+                name: self.hook_env(**dict.fromkeys(variables, name))
+                for name in DIGIT_RANGE_LOCALES
+            }
+            for label, segment in segments.items():
+                # Arrange: フックがロケールを固定しなければ数字として通る環境だけを使う。
+                effective = [
+                    name for name, env in envs.items() if self.shell_reads_as_digits(segment, env)
+                ]
+                if not effective:
+                    with self.subTest(variables=source, case=label):
+                        self.skipTest(
+                            f"[0-9] does not match {label} in any of"
+                            f" {', '.join(DIGIT_RANGE_LOCALES)} set through {source}"
+                        )
+                for name in effective:
+                    with self.subTest(variables=source, locale=name, case=label):
+                        # Act / Assert
+                        self.assert_well_formed_numeric_scratchpad_is_allowed(env=envs[name])
+                        self.assert_path_denied(
+                            self.numeric_scratchpad_for(segment) / "note.md", env=envs[name]
+                        )
+
+    def test_denies_an_id_containing_any_other_ascii_character(self) -> None:
+        """数字以外の ASCII 文字を 1 つでも含む ID は拒否する。"""
+        # Arrange: パスに書けない NUL と、要素の区切りになる / は 1 要素の中に現れない。
+        others = [chr(code) for code in range(1, 0x80) if chr(code) not in "0123456789/"]
+        self.assertEqual(len(others), 116)
+        scratchpad_root = self.posix(self.numeric_scratchpad_for().parent.parent)
+        self.assert_well_formed_numeric_scratchpad_is_allowed()
+
+        for index, character in enumerate(others):
+            # 起動回数を抑えるため、位置は文字ごとに 1 つずつ順に割り当てる。
+            position = (0, 1, 3)[index % 3]
+            segment = "528"[:position] + character + "528"[position:]
+            with self.subTest(code=f"U+{ord(character):04X}", position=position):
+                # Act / Assert
+                self.assert_path_denied(f"{scratchpad_root}/{segment}/scratchpad/note.md")
+
+    def test_denies_a_second_level_other_than_s(self) -> None:
+        """2 段目が s でない場合は、数字の ID と scratchpad があっても拒否する。"""
+        # Arrange
+        base = self.claude_base()
+        inner = Path(NUMERIC_ID) / "scratchpad" / "note.md"
+        cases = {
+            "uppercase": base / "S" / inner,
+            "repeated": base / "ss" / inner,
+            "another letter": base / "t" / inner,
+            "the project slug": base / self.slug / inner,
+            "no second level": base / inner,
+            "s one level deeper": base / self.slug / "s" / inner,
+        }
+        self.assert_well_formed_numeric_scratchpad_is_allowed()
+
+        for label, target in cases.items():
+            with self.subTest(case=label):
+                # Act / Assert
+                self.assert_path_denied(target)
+
+    def test_denies_paths_outside_the_scratchpad_directory_of_the_id(self) -> None:
+        """数字の ID の配下でも、scratchpad ディレクトリの中でなければ拒否する。"""
+        # Arrange
+        scratchpad = self.numeric_scratchpad_for()
+        id_dir = scratchpad.parent
+        inside = self.posix(scratchpad)
+        cases: dict[str, str | Path] = {
+            "directly under the id": id_dir / "note.md",
+            "another directory": id_dir / "other" / "note.md",
+            "a scratchpad below another directory": id_dir / "other" / "scratchpad" / "note.md",
+            "a sibling that extends the name": id_dir / "scratchpad-x" / "note.md",
+            "a shorter name": id_dir / "scratch" / "note.md",
+            "a different case": id_dir / "Scratchpad" / "note.md",
+            "without an id": id_dir.parent / "scratchpad" / "note.md",
+            "the scratchpad directory itself": inside,
+            "the directory with a trailing slash": f"{inside}/",
+            "the directory after normalization": f"{inside}/nested/..",
+            "leaving to the id directory": f"{inside}/../note.md",
+            "leaving to another id": f"{inside}/../../{OTHER_NUMERIC_ID}/note.md",
+            "leaving the claude base": f"{inside}/../../../../note.md",
+        }
+        self.assert_well_formed_numeric_scratchpad_is_allowed()
+
+        for label, target in cases.items():
+            with self.subTest(case=label):
+                # Act / Assert
+                self.assert_path_denied(target)
+
+    def test_denies_a_path_that_leaves_through_a_symlink(self) -> None:
+        """数字の ID のスクラッチパッドからシンボリックリンクを辿って外へ出る書き込みを拒否する。"""
+        # Arrange
+        scratchpad = self.numeric_scratchpad_for()
+        scratchpad.mkdir(parents=True)
+        escape = scratchpad / "escape"
+        if not self.try_symlink(escape, self.outside):
+            self.skipTest("this environment does not allow creating symlinks")
+        self.assertTrue(escape.is_symlink())
+        self.assert_well_formed_numeric_scratchpad_is_allowed()
+
+        # Act / Assert
+        with self.subTest(case="through the link"):
+            self.assert_path_denied(escape / "note.md")
+
+    def test_denies_the_scratchpad_of_another_uid(self) -> None:
+        """別の UID の基点にある数字の ID のスクラッチパッドへの書き込みを拒否する。"""
+        # Arrange
+        cases = {
+            "the next uid": CURRENT_UID + 1,
+            "a uid that extends the current one": int(f"{CURRENT_UID}0") or 10,
+        }
+        for uid in cases.values():
+            self.assertNotEqual(uid, CURRENT_UID)
+        self.assert_well_formed_numeric_scratchpad_is_allowed()
+
+        for label, uid in cases.items():
+            with self.subTest(case=label):
+                # Act / Assert
+                self.assert_path_denied(self.numeric_scratchpad_for(uid=uid) / "note.md")
+
+
 class TestScratchpadBaseWithoutUid(HookPreBoundaryTestBase):
     """UID 成分を持たない基点は、それが安全な環境でだけ通す。
 
@@ -971,6 +1274,41 @@ class TestScratchpadBaseWithoutUid(HookPreBoundaryTestBase):
                 self.assertGreaterEqual(len(segments), 4, f"{spelling} resolves to {resolved}")
                 self.assertEqual(segments[2], SESSION_ID, f"{spelling} resolves to {resolved}")
 
+                # Act / Assert
+                self.assert_path_denied(spelling, env=env)
+
+    @unittest.skipUnless(SHELL_IS_MSYS, "the shell is not MSYS/Cygwin")
+    def test_allows_a_numeric_id_scratchpad_on_the_base_without_a_uid_on_msys(self) -> None:
+        """MSYS では、UID 成分の無い基点でも数字の ID のスクラッチパッド配下だけを許可する。"""
+        # Arrange
+        id_dir = self.tmpdir / "claude" / "s" / NUMERIC_ID
+        cases: list[tuple[str, Path, bool]] = [
+            ("a file in the scratchpad", id_dir / "scratchpad" / "note.md", True),
+            ("a nested file", id_dir / "scratchpad" / "nested" / "note.md", True),
+            ("the scratchpad directory itself", id_dir / "scratchpad", False),
+            ("outside the scratchpad", id_dir / "note.md", False),
+            ("a non-numeric id", id_dir.parent / "52a8" / "scratchpad" / "note.md", False),
+        ]
+
+        for label, target, allowed in cases:
+            with self.subTest(case=label):
+                # Act / Assert
+                self.assert_decision(self.check(target), allowed=allowed)
+
+    def test_denies_a_numeric_id_scratchpad_without_a_uid_on_posix(self) -> None:
+        """POSIX では、UID 成分の無い基点にある数字の ID のスクラッチパッドを拒否する。"""
+        # Arrange
+        env = self.posix_shell_env()
+        inner = f"s/{NUMERIC_ID}/scratchpad/note.md"
+        cases = {
+            "the base without a uid": f"{self.posix(self.tmpdir)}/claude/{inner}",
+            # 存在しない基点を空文字のまま前方一致に使うと、ルート直下の同じ形が一致する。
+            "the same shape at the root": f"/{inner}",
+        }
+        self.assert_well_formed_numeric_scratchpad_is_allowed(env=env)
+
+        for label, spelling in cases.items():
+            with self.subTest(case=label):
                 # Act / Assert
                 self.assert_path_denied(spelling, env=env)
 
@@ -1984,6 +2322,23 @@ class TestDependencyCommands(HookPreBoundaryTestBase):
         )
         self.assert_allowed(allowed)
 
+    def test_stops_with_a_printable_reason_when_the_deny_decision_cannot_be_written(self) -> None:
+        """拒否を JSON で出せずに exit 2 で止めるときも、stderr の理由に制御文字を含めない。"""
+        # Arrange
+        self.assertEqual(len(CONTROL_CHARACTERS), 33)
+        name = "no" + "".join(sorted(CONTROL_CHARACTERS)) + "te.md"
+        env = self.variant_env(jq="fails-on-deny")
+
+        # Act
+        run = self.check(f"{self.posix(self.project)}/{name}", env=env, cwd=self.elsewhere)
+
+        # Assert
+        self.assert_stopped_with_exit_2(run, ())
+        self.assert_failure_was_exercised()
+        # 最後の改行は行の終わりで、理由の一部ではない。
+        leaked = sorted(CONTROL_CHARACTERS & set(run.stderr.rstrip("\r\n") + run.stdout))
+        self.assertEqual(leaked, [], f"control characters leaked into the output: {run!r}")
+
     def test_does_not_treat_an_unresolved_range_as_allowing_everything(self):
         # Arrange: 許可範囲の解決だけが途中で失敗する。空の範囲は "/*" と同じ意味になりうる。
         failures = {
@@ -2410,6 +2765,257 @@ class TestPayloadHandling(HookPreBoundaryTestBase):
                 self.assertEqual(
                     leaked, [], f"control characters leaked into the reason: {reason!r}"
                 )
+
+
+class TestControlCharacters(HookPreBoundaryTestBase):
+    """制御文字（C0 制御文字と DEL）を含む file_path は、指す場所を問わず拒否される。
+
+    シェルのコマンド置換は末尾の改行と NUL を落とすため、制御文字を含むパスでは
+    判定したパスとツールが実際に書くパスが食い違いうる。
+    制御文字はソースにリテラルで埋め込まず、コードポイントから作る。
+    """
+
+    # -- fixtures ----------------------------------------------------------
+
+    def allowed_directories(self) -> dict[str, str]:
+        """許可範囲ごとに、その配下への書き込みが許可されるディレクトリ（シェル表記）。"""
+        directories = {
+            "the project": self.project / "docs",
+            "the session scratchpad": self.scratchpad,
+            "the numeric id scratchpad": self.numeric_scratchpad_for(),
+            "the skills": self.skills / "tdd",
+            "the repository skills": self.hook.parent.parent / "skills" / "tdd",
+            "the memory": self.memory,
+        }
+        return {label: self.posix(directory) for label, directory in directories.items()}
+
+    @staticmethod
+    def placements(directory: str, text: str) -> dict[str, str]:
+        """directory 直下の note.md を指すパスの、先頭・途中・末尾に text を入れた表記。"""
+        return {
+            "the start of the path": f"{text}{directory}/note.md",
+            "the start of the name": f"{directory}/{text}note.md",
+            "the middle of the name": f"{directory}/no{text}te.md",
+            "the end of the path": f"{directory}/note.md{text}",
+        }
+
+    # -- assertions --------------------------------------------------------
+
+    def assert_directories_are_allowed(self) -> None:
+        """拒否の対照として、制御文字を含まないパスならどの許可範囲も許可されること。"""
+        for label, directory in self.allowed_directories().items():
+            with self.subTest(case="control: no control character", range=label):
+                self.assert_path_allowed(f"{directory}/note.md", cwd=self.elsewhere)
+
+    def assert_denied_with_a_printable_reason(self, file_path: str) -> None:
+        """拒否され、JSON をデコードした後の理由にも、出力そのものにも制御文字が無いこと。"""
+        run = self.check(file_path, cwd=self.elsewhere)
+        reason = self.assert_denied(run)
+        # 出力の最後の改行は jq が付ける行の終わりで、理由の一部ではない。
+        emitted = reason + run.stdout.rstrip("\r\n") + run.stderr
+        leaked = sorted(CONTROL_CHARACTERS & set(emitted))
+        self.assertEqual(leaked, [], f"control characters leaked into the output: {run!r}")
+
+    # -- ハーネスの検査 ----------------------------------------------------
+
+    def test_harness_delivers_control_characters_to_the_hook(self) -> None:
+        """ペイロードに入れた制御文字は、1 つも欠けずにフックの標準入力まで届く。"""
+        # Arrange: 標準入力の file_path を、コードポイントの配列にして返すスクリプトに差し替える。
+        self.assertEqual(len(CONTROL_CHARACTERS), 33)
+        spelling = "/start" + "".join(sorted(CONTROL_CHARACTERS)) + "end" + chr(10)
+        self.hook = self.make_stub(
+            self.root / "copy",
+            "explode.sh",
+            "#!/bin/sh\nexec jq -c '.tool_input.file_path | explode'\n",
+        )
+
+        # Act
+        run = self.check(spelling, cwd=self.elsewhere)
+
+        # Assert
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual(json.loads(run.stdout), [ord(character) for character in spelling])
+
+    # -- 拒否 --------------------------------------------------------------
+
+    def test_denies_every_control_character_at_every_position_in_the_project(self) -> None:
+        """プロジェクト配下のパスでも、制御文字を 1 つでも含めば、文字と位置を問わず拒否する。"""
+        # Arrange
+        self.assertEqual(len(CONTROL_CHARACTERS), 33)
+        directory = self.allowed_directories()["the project"]
+        self.assert_path_allowed(f"{directory}/note.md", cwd=self.elsewhere)
+
+        for character in sorted(CONTROL_CHARACTERS):
+            for position, spelling in self.placements(directory, character).items():
+                with self.subTest(code=f"U+{ord(character):04X}", position=position):
+                    # Act / Assert
+                    self.assert_denied_with_a_printable_reason(spelling)
+
+    def test_denies_every_control_character_in_every_allowed_range(self) -> None:
+        """どの許可範囲の配下でも、制御文字を含むパスは拒否する。"""
+        # Arrange
+        self.assertEqual(len(CONTROL_CHARACTERS), 33)
+        self.assert_directories_are_allowed()
+
+        for offset, (label, directory) in enumerate(self.allowed_directories().items()):
+            if label == "the project":
+                continue
+            for index, character in enumerate(sorted(CONTROL_CHARACTERS)):
+                # 起動回数を抑えるため、位置は文字と範囲ごとに 1 つずつ順に割り当てる。
+                placements = list(self.placements(directory, character).items())
+                position, spelling = placements[(index + offset) % len(placements)]
+                with self.subTest(range=label, code=f"U+{ord(character):04X}", position=position):
+                    # Act / Assert
+                    self.assert_denied_with_a_printable_reason(spelling)
+
+    def test_denies_every_control_character_outside_the_allowed_ranges(self) -> None:
+        """許可範囲の外を指すパスに制御文字が含まれる場合も、制御文字を含まない理由で拒否する。"""
+        # Arrange
+        self.assertEqual(len(CONTROL_CHARACTERS), 33)
+        directory = self.posix(self.outside)
+
+        for character in sorted(CONTROL_CHARACTERS):
+            for position, spelling in self.placements(directory, character).items():
+                with self.subTest(code=f"U+{ord(character):04X}", position=position):
+                    # Act / Assert
+                    self.assert_denied_with_a_printable_reason(spelling)
+
+    def test_denies_a_path_that_ends_with_a_line_ending(self) -> None:
+        """末尾に改行が付いたパスは、改行を除けば許可範囲の内側でも拒否する。"""
+        # Arrange
+        self.assert_directories_are_allowed()
+
+        for label, directory in self.allowed_directories().items():
+            for ending_label, ending in LINE_ENDINGS.items():
+                with self.subTest(range=label, ending=ending_label):
+                    # Act / Assert
+                    self.assert_denied_with_a_printable_reason(f"{directory}/note.md{ending}")
+
+    def test_denies_a_link_whose_name_ends_with_a_line_ending(self) -> None:
+        """名前が改行で終わり、許可範囲の外を指すシンボリックリンクへの書き込みを拒否する。"""
+        # Arrange
+        outside_file = self.outside / "note.md"
+        outside_file.write_text("outside\n", encoding="utf-8")
+        directories = {
+            "the project": self.project / "docs",
+            "the session scratchpad": self.scratchpad,
+            "the numeric id scratchpad": self.numeric_scratchpad_for(),
+        }
+        for label, directory in directories.items():
+            directory.mkdir(parents=True, exist_ok=True)
+            for ending_label, ending in LINE_ENDINGS.items():
+                with self.subTest(range=label, ending=ending_label):
+                    # Arrange: リンクは範囲の外へ届き、改行を除いた名前は存在しない。
+                    link = directory / f"nl{ending}"
+                    if not self.try_symlink(link, outside_file):
+                        self.skipTest("this environment does not allow creating such symlinks")
+                    self.assertEqual(link.resolve(strict=True), outside_file)
+                    self.assertFalse(os.path.lexists(directory / "nl"))
+                    self.assert_path_allowed(directory / "nl", cwd=self.elsewhere)
+
+                    # Act / Assert
+                    self.assert_denied_with_a_printable_reason(
+                        f"{self.posix(directory)}/{link.name}"
+                    )
+
+    def test_denies_a_path_made_only_of_control_characters(self) -> None:
+        """制御文字だけからなる file_path は、file_path が無いものとして扱わずに拒否する。"""
+        # Arrange
+        everything = "".join(sorted(CONTROL_CHARACTERS))
+        self.assertEqual(len(everything), 33)
+        cases = {f"only U+{ord(character):04X}": character for character in everything}
+        cases.update(
+            {
+                "two line feeds": chr(10) * 2,
+                "a carriage return and a line feed": chr(13) + chr(10),
+                "two nuls": chr(0) * 2,
+                "a nul and a line feed": chr(0) + chr(10),
+                "a line feed and a nul": chr(10) + chr(0),
+                "every control character": everything,
+            }
+        )
+
+        for label, spelling in cases.items():
+            with self.subTest(case=label):
+                # Act / Assert
+                self.assert_denied_with_a_printable_reason(spelling)
+
+    def test_denies_a_path_that_contains_a_nul(self) -> None:
+        """NUL を含むパスは、NUL を除けば許可範囲の内側でも拒否する。"""
+        # Arrange
+        nul = chr(0)
+        self.assert_directories_are_allowed()
+
+        for label, directory in self.allowed_directories().items():
+            parent, _, name = directory.rpartition("/")
+            spellings = self.placements(directory, nul)
+            spellings["inside a directory name"] = f"{parent}/{name[:1]}{nul}{name[1:]}/note.md"
+            for position, spelling in spellings.items():
+                with self.subTest(range=label, position=position):
+                    # Arrange: JSON の上では NUL はエスケープされ、生のバイトとしては現れない。
+                    self.assertNotIn(nul, self.payload(spelling))
+
+                    # Act / Assert
+                    self.assert_denied_with_a_printable_reason(spelling)
+
+    # -- 制御文字に当たらない文字 ------------------------------------------
+
+    def other_characters(self) -> dict[str, str]:
+        """制御文字の集合に含まれない文字と、制御文字のエスケープに見えるだけの文字列。"""
+        backslash = chr(92)
+        characters = {
+            "a space": " ",
+            "the last printable ascii character": chr(0x7E),
+            "hiragana": chr(0x3042),
+            "an accented letter": chr(0x00E9),
+            "an emoji": chr(0x1F600),
+            "a no-break space": chr(0x00A0),
+            "a line separator": chr(0x2028),
+            "a backslash and n": backslash + "n",
+            "a backslash and u0000": backslash + "u0000",
+            "a backslash and x7f": backslash + "x7f",
+        }
+        for code in range(0x80, 0xA0):
+            characters[f"the c1 control U+{code:04X}"] = chr(code)
+        for text in characters.values():
+            self.assertEqual(CONTROL_CHARACTERS & set(text), set())
+        return characters
+
+    def test_allows_names_with_other_characters_in_the_project(self) -> None:
+        """空白・非 ASCII・C1 制御文字・行区切り文字・円記号と n の並びを含む名前は許可する。"""
+        directory = self.allowed_directories()["the project"]
+        for label, text in self.other_characters().items():
+            with self.subTest(case=label):
+                # Act / Assert: 名前の先頭・途中・末尾のすべてに置く。
+                self.assert_path_allowed(f"{directory}/{text}no{text}te{text}", cwd=self.elsewhere)
+
+    def test_decides_by_the_range_for_names_with_other_characters(self) -> None:
+        """制御文字以外の文字を含む名前は、どの許可範囲でも許可し、範囲の外では拒否する。"""
+        # Arrange
+        name = "note" + "".join(self.other_characters().values()) + ".md"
+
+        for label, directory in self.allowed_directories().items():
+            with self.subTest(range=label):
+                # Act / Assert
+                self.assert_path_allowed(f"{directory}/{name}", cwd=self.elsewhere)
+        with self.subTest(range="outside every range"):
+            # Act / Assert
+            self.assert_path_denied(f"{self.posix(self.outside)}/{name}", cwd=self.elsewhere)
+
+    def test_stays_silent_without_a_file_path(self) -> None:
+        """file_path が無いペイロードと、file_path が空文字のペイロードは判定の対象にしない。"""
+        cases: dict[str, tuple[str | None, dict[str, object]]] = {
+            "tool_input missing": (None, {"omit_tool_input": True}),
+            "file_path missing": (None, {}),
+            "file_path empty": ("", {}),
+        }
+        for label, (file_path, options) in cases.items():
+            with self.subTest(case=label):
+                # Act
+                run = self.check(file_path, cwd=self.elsewhere, **options)  # type: ignore[arg-type]
+
+                # Assert
+                self.assert_allowed(run)
 
 
 if __name__ == "__main__":
