@@ -119,18 +119,23 @@ jq -j '.tool_input.plan' <"$payload_file" >"$plan_file" || exit 0
 
 # 元の指示: ユーザーが入力したと言える行だけを取り込む許可の判定（除外する種類を列挙しない。
 # 未知の種類の行が増えても、指示に混ざらない側に倒れるようにするため）。
-#   - type が "user" で、content が文字列。または content が配列で origin.kind が "human"（text ブロックだけを取り込む。
-#     ツールの結果や中断の通知も配列の行になるため、人が送ったと示されていない行は取り込まない）
+#   - type が "user" で、origin がオブジェクトで origin.kind が "human"。サブエージェントの報告・中断の通知・
+#     SDK 経由の入力も同じ type の行になるため、人が送ったと示されていない行は取り込まない
+#   - content が文字列、または配列（配列は text ブロックだけを取り込む）
 #   - isMeta・isCompactSummary・isVisibleInTranscriptOnly がそれぞれ、キーが無いか値が false
 #     （"true"・1・null など真偽値の false 以外は、ユーザーの入力と言い切れないため取り込まない）
 #   - 本文の先頭（空白を除かない）が < でない（コマンドの入出力・通知などのタグ付きの行）
-# これに加えて、AskUserQuestion の tool_use に対応する tool_result の内容。本文が空か空白だけなら、同じ行の
+# これに加えて、AskUserQuestion の tool_use に対応する tool_result の内容。回答の行には origin が無いことが
+# あるため、origin は求めない。本文が空か空白だけなら、同じ行の
 # toolUseResult.answers の質問と回答（と annotations の notes）を使う。Claude Code 2.1.347 以降は、本文が空で
 # 回答が toolUseResult だけに入ることが多いため。
 # 壊れた行は読み飛ばす（fromjson? が空を返す）。
 jq -nRr '
   def flag_off($key): (has($key) | not) or .[$key] == false;
-  def typed_line: flag_off("isMeta") and flag_off("isCompactSummary") and flag_off("isVisibleInTranscriptOnly");
+  def typed_line:
+    (.origin | type == "object" and .kind == "human")
+    and flag_off("isMeta") and flag_off("isCompactSummary")
+    and flag_off("isVisibleInTranscriptOnly");
   def typed_text: strings | select(startswith("<") | not);
   def blocks_text: [.[] | objects | select(.type == "text") | .text | strings] | join("\n");
   def structured_answers:
@@ -161,8 +166,7 @@ jq -nRr '
             | select(.type == "tool_result" and ((.tool_use_id | strings) as $id | $questions[$id] // false))
             | (.content | if type == "string" then . elif type == "array" then blocks_text else "" end) as $body
             | if ($body | test("\\S")) then $body else ($line | structured_answers) end),
-          (select(typed_line and (.origin | type == "object" and .kind == "human"))
-            | $content[] | objects | select(.type == "text") | .text | typed_text)
+          (select(typed_line) | $content[] | objects | select(.type == "text") | .text | typed_text)
         else empty end]
   | join("\n\n")
 ' <"$transcript_path" >"$request_file" || exit 0

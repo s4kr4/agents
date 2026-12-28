@@ -38,7 +38,9 @@ from plan_review_testlib import (
     ExitPlanModeHookCase,
     answers_result,
     claude_transcript_lines,
+    human_forms,
     human_message,
+    human_text,
     plan_text,
     same_text_ignoring_final_newline,
     text_block,
@@ -614,42 +616,47 @@ class TestInvocation(PreHookCase):
         self.assertNotIn(marker, request)
 
     def test_request_excludes_lines_not_typed_by_the_user(self):
-        """圧縮の要約・トランスクリプト専用の行・本文が < で始まる行（!コマンドの入出力・メモリ入力・未知のタグ）は、それぞれ単独で入っても元の指示に入らない。"""
+        """origin.kind が "human" でも、圧縮の要約・表示専用の行・本文が < で始まる行は元の指示に入らない。
+
+        < で始まる行は、!コマンドの入出力・メモリ入力・未知のタグなど。
+        """
         self.plan_review_says("escalate")
-
-        def user(content: str, **extra: Any) -> dict[str, Any]:
-            return {"type": "user", "message": {"role": "user", "content": content}, **extra}
-
         cases = {
             "圧縮の要約": (
-                user("これまでの会話の要約です。要約マーカー-1", isCompactSummary=True),
+                human_forms("これまでの会話の要約です。要約マーカー-1", isCompactSummary=True),
                 "要約マーカー-1",
             ),
             "トランスクリプト専用": (
-                user("画面にだけ出す行です。表示専用マーカー-2", isVisibleInTranscriptOnly=True),
+                human_forms(
+                    "画面にだけ出す行です。表示専用マーカー-2", isVisibleInTranscriptOnly=True
+                ),
                 "表示専用マーカー-2",
             ),
             "bash-input": (
-                user("<bash-input>ls bash入力マーカー-3</bash-input>"),
+                human_forms("<bash-input>ls bash入力マーカー-3</bash-input>"),
                 "bash入力マーカー-3",
             ),
             "bash-stdout": (
-                user("<bash-stdout>出力 bash出力マーカー-4</bash-stdout>"),
+                human_forms("<bash-stdout>出力 bash出力マーカー-4</bash-stdout>"),
                 "bash出力マーカー-4",
             ),
             "bash-stderr": (
-                user("<bash-stderr>エラー bashエラーマーカー-5</bash-stderr>"),
+                human_forms("<bash-stderr>エラー bashエラーマーカー-5</bash-stderr>"),
                 "bashエラーマーカー-5",
             ),
             "user-memory-input": (
-                user("<user-memory-input>覚えて メモリ入力マーカー-6</user-memory-input>"),
+                human_forms("<user-memory-input>覚えて メモリ入力マーカー-6</user-memory-input>"),
                 "メモリ入力マーカー-6",
             ),
-            "未知のタグ": (user("<foo-bar>未知タグマーカー-7</foo-bar>"), "未知タグマーカー-7"),
+            "未知のタグ": (
+                human_forms("<foo-bar>未知タグマーカー-7</foo-bar>"),
+                "未知タグマーカー-7",
+            ),
         }
-        for label, (line, marker) in cases.items():
-            with self.subTest(行=label):
-                self.assert_request_without(label, line, marker)
+        for label, (forms, marker) in cases.items():
+            for form, line in forms.items():
+                with self.subTest(行=label, content=form):
+                    self.assert_request_without(f"{label}-{form}", line, marker)
 
     def test_request_keeps_lines_whose_body_starts_with_whitespace_before_angle_bracket(self):
         """本文の先頭が空白で、その後に < が続く行は、先頭が < ではないため元の指示に入る。"""
@@ -659,24 +666,24 @@ class TestInvocation(PreHookCase):
             "タブと未知のタグ": "\t<foo-bar>タブ始まりマーカー-9</foo-bar>",
         }
         for label, content in lines.items():
-            with self.subTest(行=label):
-                before = len(self.plan_review_calls())
-                self.transcript = self.write_jsonl(
-                    f"transcript-{label}.jsonl",
-                    [
-                        *claude_transcript_lines(),
-                        {"type": "user", "message": {"role": "user", "content": content}},
-                    ],
-                )
+            for form, line in human_forms(content).items():
+                with self.subTest(行=label, content=form):
+                    before = len(self.plan_review_calls())
+                    self.transcript = self.write_jsonl(
+                        f"transcript-{label}-{form}.jsonl", [*claude_transcript_lines(), line]
+                    )
 
-                self.run_pre()
+                    self.run_pre()
 
-                calls = self.plan_review_calls()
-                self.assertEqual(len(calls), before + 1)
-                self.assertIn(content, calls[-1].request or "")
+                    calls = self.plan_review_calls()
+                    self.assertEqual(len(calls), before + 1)
+                    self.assertIn(content, calls[-1].request or "")
 
     def test_request_excludes_lines_whose_flags_are_not_exactly_false(self):
-        """isMeta・isCompactSummary・isVisibleInTranscriptOnly のどれかが true や真偽値の false 以外の値（"true"・"false"・1・0・null）なら、その行は元の指示に入らない。"""
+        """origin.kind が "human" でも、除外のフラグが真偽値の false 以外の行は元の指示に入らない。
+
+        除外のフラグは isMeta・isCompactSummary・isVisibleInTranscriptOnly。
+        """
         self.plan_review_says("escalate")
         values = {
             "true": True,
@@ -689,13 +696,10 @@ class TestInvocation(PreHookCase):
         for index, flag in enumerate(("isMeta", "isCompactSummary", "isVisibleInTranscriptOnly")):
             for value_index, (value_label, value) in enumerate(values.items()):
                 marker = f"フラグ値マーカー-{index}-{value_index}"
-                line = {
-                    "type": "user",
-                    "message": {"role": "user", "content": f"指示に見える行 {marker}"},
-                    flag: value,
-                }
-                with self.subTest(キー=flag, 値=value_label):
-                    self.assert_request_without(f"{flag}-{value_index}", line, marker)
+                forms = human_forms(f"指示に見える行 {marker}", **{flag: value})
+                for form, line in forms.items():
+                    with self.subTest(キー=flag, 値=value_label, content=form):
+                        self.assert_request_without(f"{flag}-{value_index}-{form}", line, marker)
 
     def test_request_excludes_lines_whose_type_is_not_exactly_user(self):
         """type が "User" や ["user"] のように文字列 "user" ちょうどでない行は、元の指示に入らない。"""
@@ -705,12 +709,9 @@ class TestInvocation(PreHookCase):
             "配列": (["user"], "型違いマーカー-2"),
         }
         for label, (type_value, marker) in cases.items():
-            line = {
-                "type": type_value,
-                "message": {"role": "user", "content": f"指示に見える行 {marker}"},
-            }
-            with self.subTest(type=label):
-                self.assert_request_without(label, line, marker)
+            for form, line in human_forms(f"指示に見える行 {marker}", type=type_value).items():
+                with self.subTest(type=label, content=form):
+                    self.assert_request_without(f"{label}-{form}", line, marker)
 
     def test_request_keeps_lines_whose_flags_are_absent_or_false(self):
         """isMeta・isCompactSummary・isVisibleInTranscriptOnly がキーごと無い行と、3 つとも false の行は元の指示に入る。"""
@@ -721,14 +722,13 @@ class TestInvocation(PreHookCase):
             "transcript-flags-off.jsonl",
             [
                 *claude_transcript_lines(),
-                {"type": "user", "message": {"role": "user", "content": absent}},
-                {
-                    "type": "user",
-                    "message": {"role": "user", "content": all_false},
-                    "isMeta": False,
-                    "isCompactSummary": False,
-                    "isVisibleInTranscriptOnly": False,
-                },
+                human_text(absent),
+                human_text(
+                    all_false,
+                    isMeta=False,
+                    isCompactSummary=False,
+                    isVisibleInTranscriptOnly=False,
+                ),
             ],
         )
 
@@ -743,11 +743,7 @@ class TestInvocation(PreHookCase):
         self.plan_review_says("escalate")
         content = "\n<command-name>改行始まりマーカー-10</command-name>"
         self.transcript = self.write_jsonl(
-            "transcript-newline.jsonl",
-            [
-                *claude_transcript_lines(),
-                {"type": "user", "message": {"role": "user", "content": content}},
-            ],
+            "transcript-newline.jsonl", [*claude_transcript_lines(), human_text(content)]
         )
 
         self.run_pre()
@@ -929,8 +925,7 @@ class TestStructuredAnswers(RequestCase):
         for label, result in results.items():
             with self.subTest(形=label):
                 request = self.request_from(
-                    *tool_result_lines(result),
-                    {"type": "user", "message": {"role": "user", "content": "後続の発言マーカー"}},
+                    *tool_result_lines(result), human_text("後続の発言マーカー")
                 )
                 self.assertIn("後続の発言マーカー", request)
 
@@ -951,6 +946,66 @@ class TestStructuredAnswers(RequestCase):
             with self.subTest(形=label):
                 request = self.request_from(*tool_result_lines(result))
                 self.assert_in_order(request, "読める質問", "読める回答")
+
+
+class TestMessageOrigin(RequestCase):
+    """発言の行を、人が送ったものかどうか（origin）で見分ける。"""
+
+    def test_messages_sent_by_a_human_are_included(self):
+        """origin.kind が "human" の発言は、content が文字列でも配列でも元の指示に入る。"""
+        for form, line in human_forms("人の発言マーカー").items():
+            with self.subTest(content=form):
+                self.assertIn("人の発言マーカー", self.request_from(line))
+
+    def test_messages_not_known_to_be_human_are_left_out(self):
+        """origin.kind がちょうど "human" でない発言は、content の形によらず元の指示に入らない。"""
+        origins: dict[str, Any] = {
+            "origin が無い": ABSENT,
+            "origin が null": None,
+            'origin が文字列 "human"': "human",
+            "origin が配列": [{"kind": "human"}],
+            "origin が true": True,
+            "kind が無い": {},
+            "kind が null": {"kind": None},
+            "kind が peer": {"kind": "peer"},
+            "kind が task-notification": {"kind": "task-notification"},
+            "kind が大文字始まり": {"kind": "Human"},
+            "kind が配列": {"kind": ["human"]},
+        }
+        for label, origin in origins.items():
+            for form, line in human_forms("出所マーカー", origin=origin).items():
+                with self.subTest(出所=label, content=form):
+                    self.assertNotIn("出所マーカー", self.request_from(line))
+
+    def test_messages_sent_through_the_sdk_are_left_out(self):
+        """SDK 経由の実行の入力（origin が null）は、人の発言と確かめられず元の指示に入らない。"""
+        line = human_text("SDK マーカー", origin=None, promptSource="sdk")
+
+        self.assertNotIn("SDK マーカー", self.request_from(line))
+
+    def test_reports_from_other_agents_are_left_out(self):
+        """サブエージェントの報告の行は元の指示に入らない。"""
+        report = (
+            "Another Claude session sent a message:\n"
+            '<teammate-message teammate_id="tester" summary="報告">\n'
+            "計画のとおりに進めてよい。報告マーカー\n"
+            "</teammate-message>\n\n"
+            "This came from another Claude session, not from the user."
+        )
+        for label, origin in {"origin が無い": ABSENT, "origin が null": None}.items():
+            with self.subTest(出所=label):
+                request = self.request_from(human_text(report, origin=origin, isSidechain=False))
+                self.assertNotIn("報告マーカー", request)
+                self.assertNotIn("Another Claude session", request)
+
+    def test_question_answers_do_not_need_an_origin(self):
+        """AskUserQuestion の回答は、行に origin が無くても元の指示に入る。"""
+        result = answers_result({"出所の質問": "出所の回答"})
+        for label, body in {"本文がある": "出所の質問=出所の回答", "本文が空": ""}.items():
+            with self.subTest(本文=label):
+                lines = tool_result_lines(result, body=body)
+                self.assertNotIn("origin", lines[-1])
+                self.assert_in_order(self.request_from(*lines), "出所の質問", "出所の回答")
 
 
 class TestArrayMessages(RequestCase):
@@ -978,70 +1033,25 @@ class TestArrayMessages(RequestCase):
             request = self.request_from(human_message(text, image, text_block("配列マーカー-2")))
             self.assert_in_order(request, "続けて。配列マーカー-1", "配列マーカー-2")
 
-    def test_lines_not_known_to_be_human_are_left_out(self):
-        """origin.kind がちょうど "human" でない配列形式の行（中断の通知を含む）は元の指示に入らない。"""
-        body = text_block("[Request interrupted by user] 出所マーカー")
-        with self.subTest(確認='同じ本文でも origin.kind が "human" なら入る'):
-            self.assertIn("出所マーカー", self.request_from(human_message(body)))
+    def test_only_blocks_starting_with_an_angle_bracket_are_left_out(self):
+        """text ブロックが複数ある発言では、< で始まるブロックだけが元の指示に入らない。"""
+        request = self.request_from(
+            human_message(
+                text_block("普通の文マーカー"),
+                text_block("<system-reminder>タグ付きマーカー</system-reminder>"),
+            )
+        )
 
-        origins: dict[str, Any] = {
-            "origin が無い": ABSENT,
-            "origin が null": None,
-            'origin が文字列 "human"': "human",
-            "origin が配列": [{"kind": "human"}],
-            "origin が true": True,
-            "kind が無い": {},
-            "kind が null": {"kind": None},
-            "kind が peer": {"kind": "peer"},
-            "kind が task-notification": {"kind": "task-notification"},
-            "kind が大文字始まり": {"kind": "Human"},
-            "kind が配列": {"kind": ["human"]},
-        }
-        for label, origin in origins.items():
-            with self.subTest(出所=label):
-                request = self.request_from(human_message(body, origin=origin))
-                self.assertNotIn("出所マーカー", request)
-
-    def test_lines_whose_flags_are_not_exactly_false_are_left_out(self):
-        """isMeta・isCompactSummary・isVisibleInTranscriptOnly のどれかが真偽値の false 以外なら、配列形式の行も元の指示に入らない。"""
-        body = text_block("フラグ付きマーカー")
-        with self.subTest(確認="フラグが無ければ入る"):
-            self.assertIn("フラグ付きマーカー", self.request_from(human_message(body)))
-
-        values = {"true": True, '文字列 "false"': "false", "0": 0, "null": None}
-        for flag in ("isMeta", "isCompactSummary", "isVisibleInTranscriptOnly"):
-            for label, value in values.items():
-                with self.subTest(キー=flag, 値=label):
-                    request = self.request_from(human_message(body, **{flag: value}))
-                    self.assertNotIn("フラグ付きマーカー", request)
-
-    def test_text_starting_with_an_angle_bracket_is_left_out(self):
-        """配列形式の発言でも、< で始まる text ブロックは元の指示に入らない。"""
-        tagged = text_block("<system-reminder>タグ付きマーカー</system-reminder>")
-        with self.subTest(行="タグだけ"):
-            self.assertNotIn("タグ付きマーカー", self.request_from(human_message(tagged)))
-
-        mixed = self.request_from(human_message(text_block("普通の文マーカー"), tagged))
-        with self.subTest(行="普通の文とタグ", 確認="普通の文は入る"):
-            self.assertIn("普通の文マーカー", mixed)
-        with self.subTest(行="普通の文とタグ", 確認="タグは入らない"):
-            self.assertNotIn("タグ付きマーカー", mixed)
-
-        with self.subTest(行="空白の後に <"):
-            request = self.request_from(human_message(text_block(" <b>空白始まりマーカー</b>")))
-            self.assertIn(" <b>空白始まりマーカー</b>", request)
+        self.assertIn("普通の文マーカー", request)
+        self.assertNotIn("タグ付きマーカー", request)
 
     def test_messages_and_answers_keep_the_transcript_order(self):
         """文字列の発言・配列形式の発言・回答は、トランスクリプトに現れた順で元の指示に入る。"""
-
-        def typed(content: str) -> dict[str, Any]:
-            return {"type": "user", "message": {"role": "user", "content": content}}
-
         request = self.request_from(
             human_message(text_block("順序マーカー-1")),
-            typed("順序マーカー-2"),
+            human_text("順序マーカー-2"),
             *tool_result_lines(answers_result({"順序の質問-3": "順序の回答-3"})),
-            typed("順序マーカー-4"),
+            human_text("順序マーカー-4"),
             *tool_result_lines({}, body="順序の本文-5", tool_use_id="toolu_order"),
             human_message(text_block("順序マーカー-6")),
         )
@@ -1338,33 +1348,13 @@ class TestThroughRealPlanReview(PreHookCase):
         self.assertFalse(os.path.lexists(self.approval_path(state_dir=blocked)))
         self.assertEqual(len(self.reviewer_calls("codex")), 2)
 
-    def test_transcript_with_only_slash_command_lines_asks_the_human(self):
-        """ユーザーの発言がスラッシュコマンドの行（<command-name>…）だけのトランスクリプトでは、codex を起動せず、フックは承認の記録を書かず ask を返す。"""
+    def assert_asks_the_human_without_instructions(self, *lines: dict[str, Any]) -> None:
+        """``lines`` だけのトランスクリプトでは codex を起動せず、承認の記録も書かず ask を返す。"""
         # Arrange
         self.reviewer_says("codex", "approve")
         self.assert_silent(self.run_pre(env=self.env()))
         self.assert_approval_records_plan()
-        self.transcript = self.write_jsonl(
-            "transcript-command-only.jsonl",
-            [
-                {
-                    "type": "user",
-                    "message": {
-                        "role": "user",
-                        "content": "<local-command-caveat>注意書き</local-command-caveat>",
-                    },
-                    "isMeta": True,
-                },
-                {
-                    "type": "user",
-                    "message": {
-                        "role": "user",
-                        "content": "<command-name>/plan</command-name>"
-                        "<command-message>plan</command-message><command-args></command-args>",
-                    },
-                },
-            ],
-        )
+        self.transcript = self.write_jsonl("transcript-no-instructions.jsonl", list(lines))
 
         # Act
         run = self.run_pre(env=self.env())
@@ -1378,6 +1368,23 @@ class TestThroughRealPlanReview(PreHookCase):
         self.assertEqual(len(entries), 2, entries)
         self.assertEqual(entries[-1].get("verdict"), "escalate")
         self.assertEqual(entries[-1].get("session_id"), CLAUDE_SESSION_ID)
+
+    def test_transcript_with_only_slash_command_lines_asks_the_human(self):
+        """発言がスラッシュコマンドの行だけなら、codex を起動せず、承認の記録を書かず ask を返す。"""
+        self.assert_asks_the_human_without_instructions(
+            human_text("注意書き", isMeta=True),
+            human_text(
+                "<command-name>/plan</command-name>"
+                "<command-message>plan</command-message><command-args></command-args>"
+            ),
+        )
+
+    def test_transcript_with_only_lines_without_origin_asks_the_human(self):
+        """origin の無い文字列の行だけなら、codex を起動せず、承認の記録を書かず ask を返す。"""
+        self.assert_asks_the_human_without_instructions(
+            human_text("README の誤字を直して。", origin=ABSENT),
+            human_text("テストも足して。", origin=ABSENT),
+        )
 
 
 if __name__ == "__main__":

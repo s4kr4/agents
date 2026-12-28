@@ -841,19 +841,22 @@ EXCLUDED_MARKERS = (
 
 
 def claude_transcript_lines() -> list[Any]:
-    """事前検証で実測した形に合わせた、合成の Claude Code トランスクリプト。"""
+    """事前検証で実測した形に合わせた、合成の Claude Code トランスクリプト。
 
-    def user(content: Any, **extra: Any) -> dict[str, Any]:
-        return {"type": "user", "message": {"role": "user", "content": content}, **extra}
+    指示に入らない発言の行は、除外される理由がそれぞれ 1 つだけになるように、ほかは人の発言と同じ形にする。
+    """
+
+    def user(content: Any) -> dict[str, Any]:
+        return {"type": "user", "message": {"role": "user", "content": content}}
 
     def assistant(content: list[dict[str, Any]]) -> dict[str, Any]:
         return {"type": "assistant", "message": {"role": "assistant", "content": content}}
 
     return [
-        user("<local-command-caveat>メタ行マーカー</local-command-caveat>", isMeta=True),
-        user(REQUEST_FIRST),
-        user("<command-name>/plan</command-name>コマンド行マーカー"),
-        user("<local-command-stdout>ローカルコマンド行マーカー</local-command-stdout>"),
+        human_text("メタ行マーカー", isMeta=True),
+        human_text(REQUEST_FIRST),
+        human_text("<command-name>/plan</command-name>コマンド行マーカー"),
+        human_text("<local-command-stdout>ローカルコマンド行マーカー</local-command-stdout>"),
         assistant(
             [
                 {"type": "text", "text": "アシスタント発言マーカー"},
@@ -874,8 +877,8 @@ def claude_transcript_lines() -> list[Any]:
             [{"type": "tool_use", "id": "toolu_ask", "name": "AskUserQuestion", "input": {}}]
         ),
         user([{"type": "tool_result", "tool_use_id": "toolu_ask", "content": ANSWER}]),
-        user("<task-notification>タスク通知マーカー</task-notification>"),
-        user(REQUEST_LAST),
+        human_text("<task-notification>タスク通知マーカー</task-notification>"),
+        human_text(REQUEST_LAST),
     ]
 
 
@@ -923,16 +926,34 @@ def text_block(text: str) -> dict[str, Any]:
     return {"type": "text", "text": text}
 
 
-def human_message(*blocks: dict[str, Any], **changes: Any) -> dict[str, Any]:
-    """人が送った、``content`` が配列の行。``changes`` で行のキーを差し替える（ABSENT で取り除く）。"""
+def _human_line(content: Any, changes: dict[str, Any]) -> dict[str, Any]:
+    """人が送った行。``changes`` で行のキーを差し替える（ABSENT で取り除く）。"""
     return _without_absent(
         {
             "type": "user",
-            "message": {"role": "user", "content": list(blocks)},
+            "message": {"role": "user", "content": content},
             "origin": {"kind": "human"},
             **changes,
         }
     )
+
+
+def human_text(text: str, **changes: Any) -> dict[str, Any]:
+    """人が送った、``content`` が文字列の行。"""
+    return _human_line(text, changes)
+
+
+def human_message(*blocks: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    """人が送った、``content`` がブロックの配列の行。"""
+    return _human_line(list(blocks), changes)
+
+
+def human_forms(text: str, **changes: Any) -> dict[str, dict[str, Any]]:
+    """同じ発言を表す行を、``content`` の形ごとに返す（形の名前 → 行）。"""
+    return {
+        "文字列": human_text(text, **changes),
+        "配列": human_message(text_block(text), **changes),
+    }
 
 
 class ExitPlanModeHookCase(PlanReviewHarness):
