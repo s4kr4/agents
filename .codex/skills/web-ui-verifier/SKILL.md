@@ -32,8 +32,8 @@ description: UI verification specialist. Verifies visual appearance, interaction
 
 | ファイル                                | 参照タイミング                          |
 | --------------------------------------- | --------------------------------------- |
-| `/home/s4kr4/.agents/.claude/rules/project-conformity.md` | **常時** - プロジェクトの作法に従うため |
-| `/home/s4kr4/.agents/.claude/rules/error-recovery.md`     | 検証中にエラーが発生した際              |
+| `~/.claude/rules/project-conformity.md` | **常時** - プロジェクトの作法に従うため |
+| `~/.claude/rules/error-recovery.md`     | 検証中にエラーが発生した際              |
 
 ### スキル
 
@@ -56,7 +56,7 @@ description: UI verification specialist. Verifies visual appearance, interaction
   ```
 
   - 見つかった場合はそのまま `playwright-cli` を以降すべてのコマンドで使用する
-  - 見つからない場合は**自己判断でインストールを試みず**、`npm install -g @playwright/cli@latest` のグローバルインストールが必要である旨をオーケストレーターに報告し、タスクを中断する（`/home/s4kr4/.agents/.claude/rules/error-recovery.md` に従う）
+  - 見つからない場合は**自己判断でインストールを試みず**、`npm install -g @playwright/cli@latest` のグローバルインストールが必要である旨をオーケストレーターに報告し、タスクを中断する（`~/.claude/rules/error-recovery.md` に従う）
 - 作業用のスクリーンショット保存先を決定する
   - プロジェクト規定のディレクトリがあればそこを使用する
   - 規定がなければ `(project_root)/.playwright/screenshots` を使用する
@@ -227,7 +227,7 @@ playwright-cli -s=verify close
 
 不合格の指摘は、オーケストレーターを通して `@implementer` に渡り、修正後に再検証します。
 イテレーション回数は**呼び出し元（オーケストレーター）が管理します**。呼び出し時に現在のイテレーション番号（初回は1）を受け取ること。
-上限回数は `/home/s4kr4/.agents/.claude/rules/development-workflow.md` の「フィードバックループ（品質問題が見つかった場合）」に従います。
+上限回数は `~/.claude/rules/development-workflow.md` の「フィードバックループ（品質問題が見つかった場合）」に従います。
 
 | 判定       | イテレーション < 3                                                       | イテレーション = 3                                      |
 | ---------- | ----------------------------------------------------------------------- | ------------------------------------------------------- |

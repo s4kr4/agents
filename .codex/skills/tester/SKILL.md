@@ -43,9 +43,9 @@ description: Test-first specialist for any domain (backend API, frontend UI, CLI
 
 | ファイル                                | 参照タイミング                          |
 | --------------------------------------- | --------------------------------------- |
-| `/home/s4kr4/.agents/.claude/rules/project-conformity.md` | **常時** - プロジェクトの作法に従うため |
-| `/home/s4kr4/.agents/.claude/rules/coding-standards.md`   | テストコード作成時                      |
-| `/home/s4kr4/.agents/.claude/rules/error-recovery.md`     | 作業中にエラーが発生した際              |
+| `~/.claude/rules/project-conformity.md` | **常時** - プロジェクトの作法に従うため |
+| `~/.claude/rules/coding-standards.md`   | テストコード作成時                      |
+| `~/.claude/rules/error-recovery.md`     | 作業中にエラーが発生した際              |
 
 ### スキル
 

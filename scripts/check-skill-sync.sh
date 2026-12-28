@@ -232,7 +232,7 @@ counterparts_match() {
             ensure_transform_functions || return 1
 
             # 判定の基準は「どちらがステージされたか」ではなくパス族だけで決める。
-            # ステージの向きを基準にすると、ステージされた側の表記が常に正しい前提に
+            # ステージの向きを基準にすると、ステージされた側の内容が常に正しい前提に
             # なり、片側ステージのときだけ不正なミラーが素通りする。
             if [[ "$path" == .claude/agents/* ]]; then
                 claude_path="$path"
@@ -250,15 +250,15 @@ counterparts_match() {
 
             # 同期済みの定義を 1 つに固定する: ペアは互いの変換結果である
             # （Claude 側を変換すると Codex 側に一致し、かつ Codex 側を変換すると
-            # Claude 側に一致する）。これで十分な理由は、変換が全単射ではなく
-            # 片方向だけでは一致が保証にならないため:
-            #   - 変換はすでに変換後の表記に対しては無変換なので、Claude 表記が
-            #     混入した Codex 側でも逆変換すると Claude 側に一致してしまう。
-            #   - to_claude_agent は frontmatter の extras を dst 側から借りるので、
-            #     extras を失った Claude 側でも逆変換の結果と一致してしまう。
-            # どちらの化け方も残り 1 方向では再現できないため、2 方向が同時に
-            # 成り立つのは両側が正準なペアである場合だけになる。条件を足したのでは
-            # なく、比較の基準をパス族で固定した結果として 2 方向が必要になる。
+            # Claude 側に一致する）。変換は一部の情報を落とすので、片方向の一致
+            # だけでは保証にならない:
+            #   - Codex→Claude だけでは、Codex 側に紛れ込んだ extras
+            #     （フロントマターの name / description 以外の行）を見逃す。
+            #     to_claude_agent は extras を dst の Claude 側から引き継ぎ、
+            #     Codex 側の extras を読まないため。
+            #   - Claude→Codex だけでは、変換で失われる Claude 側の内容を見逃す。
+            #     extract_body は本文中の --- だけの行などを落とすため、落ちた後の
+            #     Codex 側とも一致してしまう。
             #
             # 変換関数は dst を上書きする。index へ展開した原本は以降の比較の
             # 基準なので、変換の出力は必ず別の場所へ書く。
@@ -270,8 +270,8 @@ counterparts_match() {
             converted_oid="$(git hash-object "$forward_file")" || return 1
             [[ "$converted_oid" == "$codex_oid" ]] || return 1
 
-            # to_claude_agent は dst の frontmatter から model/color/tools を
-            # 引き継ぐ。Claude 側の原本の複製を dst に置くことで、その引き継ぎ込みで
+            # to_claude_agent は dst の frontmatter から extras を引き継ぐ。
+            # Claude 側の原本の複製を dst に置くことで、その引き継ぎ込みで
             # 元の内容が再現されるかを見る。
             git cat-file blob "$claude_oid" > "$backward_file" || return 1
             to_claude_agent "$codex_file" "$backward_file" >/dev/null || return 1
@@ -365,9 +365,9 @@ collect_state() {
         #
         # map_counterpart が値を返すパス族は 4 つあり、短絡してよいのは同期が
         # cp -R の恒等コピーである skills ↔ skills の 2 族だけ。agents ↔ エージェント
-        # 派生スキルの 2 族は変換が恒等でない（フロントマターの model/color/tools を
-        # 落とす・~/.claude/ を絶対パスへ書き換える）ため、
-        # byte 一致はむしろ「変換を通していない＝未同期」の証拠になる。これらは常に
+        # 派生スキルの 2 族は変換がフロントマターの name / description 以外の行を
+        # 落とすため、byte 一致だけでは同期済みか決まらない。余分な行を持ったまま
+        # 一致するペアは、変換を通していない未同期になる。この 2 族は常に
         # counterparts_match の内容比較へ落とす。
         # 短絡の本来の目的（型変更のミラー）は恒等コピーの族でしか成立しないので、
         # 族を限定しても目的は損なわれない。

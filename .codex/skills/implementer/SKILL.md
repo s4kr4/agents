@@ -40,10 +40,10 @@ description: Implementation specialist for any domain (backend API, frontend UI,
 
 | ファイル                                | 参照タイミング                          |
 | --------------------------------------- | --------------------------------------- |
-| `/home/s4kr4/.agents/.claude/rules/project-conformity.md` | **常時** - プロジェクトの作法に従うため |
-| `/home/s4kr4/.agents/.claude/rules/coding-standards.md`   | コード実装時                            |
-| `/home/s4kr4/.agents/.claude/rules/security.md`           | コード実装時・認証/認可実装時           |
-| `/home/s4kr4/.agents/.claude/rules/error-recovery.md`     | 実装中にエラーが発生した際              |
+| `~/.claude/rules/project-conformity.md` | **常時** - プロジェクトの作法に従うため |
+| `~/.claude/rules/coding-standards.md`   | コード実装時                            |
+| `~/.claude/rules/security.md`           | コード実装時・認証/認可実装時           |
+| `~/.claude/rules/error-recovery.md`     | 実装中にエラーが発生した際              |
 
 ### スキル
 
@@ -94,7 +94,7 @@ description: Implementation specialist for any domain (backend API, frontend UI,
 - **自分でテストファイルを編集しない**
 - オーケストレーター経由で `@tester` に差し戻す
 - 差し戻し理由を具体的に伝える（該当テスト・誤解箇所・期待される振る舞い）
-- 回数上限とエスカレーションの条件は `/home/s4kr4/.agents/.claude/rules/development-workflow.md` の「tester ⇔ implementer 差し戻しループ」に従う
+- 回数上限とエスカレーションの条件は `~/.claude/rules/development-workflow.md` の「tester ⇔ implementer 差し戻しループ」に従う
 
 ### Step 3: 実装完了の確認
 

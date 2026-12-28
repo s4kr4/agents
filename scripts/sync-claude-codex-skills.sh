@@ -64,10 +64,9 @@ to_codex_agent_skill() {
         printf 'name: %s\n' "$name"
         printf 'description: %s\n' "$description"
         printf -- '---\n\n'
-        # 書き換えるのはパスだけ。@名前 などエージェント名の表記まで変えると、
-        # 往復（Claude→Codex→Claude）で本文が元に戻らなくなる。
-        extract_body "$src" \
-            | sed "s#~/.claude/#$sync_repo_root/.claude/#g"
+        # パスも @名前 も書き換えない。端末固有のパスを書き込むと、別の端末では
+        # 存在しない場所を指し、往復（Claude→Codex→Claude）でも元に戻らなくなる。
+        extract_body "$src"
     } > "$dst"
 }
 
@@ -107,8 +106,7 @@ to_claude_agent() {
         printf -- '---\n'
         cat "$frontmatter_tmp"
         printf -- '---\n\n'
-        extract_body "$src" \
-            | sed "s#$sync_repo_root/.claude/#~/.claude/#g"
+        extract_body "$src"
     } > "$dst"
 
     rm -f "$frontmatter_tmp"
