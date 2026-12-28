@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from plan_review_testlib import (
+    ABSENT,
     ANSWER,
     CLAUDE_PLAN,
     CLAUDE_SESSION_ID,
@@ -35,9 +36,13 @@ from plan_review_testlib import (
     REQUEST_LAST,
     UNRESOLVED_STATE_ENVIRONMENTS,
     ExitPlanModeHookCase,
+    answers_result,
     claude_transcript_lines,
+    human_message,
     plan_text,
     same_text_ignoring_final_newline,
+    text_block,
+    tool_result_lines,
     verdict_json,
 )
 
@@ -757,6 +762,301 @@ class TestInvocation(PreHookCase):
 
         self.assert_approval_records_plan()
         self.assertIn(REQUEST_LAST, self.only_plan_review_call().request or "")
+
+
+class RequestCase(PreHookCase):
+    """トランスクリプトの行から抜き出された元の指示を調べる土台。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.plan_review_says("escalate")
+
+    def request_from(self, *lines: dict[str, Any]) -> str:
+        """通常の発言と回答に ``lines`` を足したトランスクリプトで審査に回し、渡された元の指示を返す。
+
+        ``lines`` の形に関わらず審査に進み、通常の発言と回答が入っていることも確かめる。
+        """
+        before = len(self.plan_review_calls())
+        self.transcript = self.write_jsonl(
+            "transcript-request.jsonl", [*claude_transcript_lines(), *lines]
+        )
+
+        run = self.run_pre()
+
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        calls = self.plan_review_calls()
+        self.assertEqual(len(calls), before + 1, "the transcript must reach plan-review.sh")
+        request = calls[-1].request
+        assert request is not None, "--request-file must point to a readable file"
+        for expected in (REQUEST_FIRST, "回答マーカー-B", REQUEST_LAST):
+            self.assertIn(expected, request)
+        return request
+
+    def assert_in_order(self, request: str, *texts: str) -> None:
+        """``texts`` がすべて、この順で入っている。"""
+        positions = [request.find(text) for text in texts]
+        self.assertNotIn(-1, positions, (texts, request))
+        self.assertEqual(positions, sorted(positions), (texts, request))
+
+
+class TestStructuredAnswers(RequestCase):
+    """AskUserQuestion の回答が toolUseResult に入っている行。"""
+
+    def test_answers_are_used_when_the_body_is_blank(self):
+        """回答の本文が空か空白だけのとき、toolUseResult.answers の質問と回答が組で元の指示に入る。"""
+        result = answers_result({"保存先はどこ？": "一時領域"}, {})
+        bodies = {
+            "空文字列": "",
+            "空白と改行だけ": " \t\r\n ",
+            "空の配列": [],
+            "空白だけの text ブロック": [text_block(" \n")],
+            "本文のキーが無い": ABSENT,
+        }
+        for label, body in bodies.items():
+            with self.subTest(本文=label):
+                request = self.request_from(*tool_result_lines(result, body=body))
+                self.assert_in_order(request, "保存先はどこ？", "一時領域")
+
+    def test_each_question_is_paired_with_its_own_answer(self):
+        """1 回に複数の質問へ答えたとき、どの質問の直後にもその質問の回答が続く。"""
+        request = self.request_from(
+            *tool_result_lines(answers_result({"質問-い": "回答-い", "質問-ろ": "回答-ろ"}))
+        )
+
+        texts = ("質問-い", "回答-い", "質問-ろ", "回答-ろ")
+        found = sorted((text for text in texts if text in request), key=request.find)
+        # 質問どうしの順は決めない。
+        self.assertIn(found, (list(texts), [*texts[2:], *texts[:2]]), request)
+
+    def test_unselected_options_are_left_out(self):
+        """選ばれなかった選択肢の名前と説明は元の指示に入らない。"""
+        result = answers_result({"どの案？": "採用した案"})
+        result["questions"] = [
+            {
+                "question": "どの案？",
+                "options": [
+                    {"label": "採用した案", "description": "採用案の説明"},
+                    {"label": "見送った案", "description": "見送り案の説明"},
+                ],
+            }
+        ]
+        request = self.request_from(*tool_result_lines(result))
+
+        with self.subTest(確認="選んだ回答は入る"):
+            self.assert_in_order(request, "どの案？", "採用した案")
+        with self.subTest(確認="選ばれなかった選択肢は入らない"):
+            self.assertNotIn("見送った案", request)
+            self.assertNotIn("見送り案の説明", request)
+
+    def test_answers_are_not_repeated_when_the_body_has_text(self):
+        """回答の本文があるとき、本文が 1 回だけ入り、toolUseResult の内容は重ねて入らない。"""
+        text = 'User has answered your questions: "色は？"="青マーカー"'
+        # 本文に無い回答も toolUseResult に置き、本文だけが使われたことを見分ける。
+        result = answers_result({"色は？": "青マーカー", "形は？": "丸マーカー"})
+        for label, body in {"文字列": text, "text ブロックの配列": [text_block(text)]}.items():
+            with self.subTest(本文=label):
+                request = self.request_from(*tool_result_lines(result, body=body))
+                self.assertEqual(request.count(text), 1, request)
+                self.assertEqual(request.count("青マーカー"), 1, request)
+                self.assertNotIn("丸マーカー", request)
+
+    def test_every_selection_of_a_multi_select_answer_is_included(self):
+        """複数選択の回答（配列）は、選んだものがすべて質問の後に入る。"""
+        request = self.request_from(
+            *tool_result_lines(
+                answers_result({"対象はどれ？": ["対象マーカー-い", "対象マーカー-ろ"]})
+            )
+        )
+
+        self.assert_in_order(request, "対象はどれ？", "対象マーカー-い")
+        self.assert_in_order(request, "対象はどれ？", "対象マーカー-ろ")
+
+    def test_notes_are_included_without_previews(self):
+        """回答に添えた補足（annotations の notes）は元の指示に入り、preview は入らない。"""
+        request = self.request_from(
+            *tool_result_lines(
+                answers_result(
+                    {"配置は？": "右側"},
+                    {"配置は？": {"notes": "補足マーカー", "preview": "プレビューマーカー"}},
+                )
+            )
+        )
+
+        with self.subTest(確認="回答と補足は入る"):
+            self.assert_in_order(request, "配置は？", "右側")
+            self.assertIn("補足マーカー", request)
+        with self.subTest(確認="preview は入らない"):
+            self.assertNotIn("プレビューマーカー", request)
+
+    def test_results_of_other_tools_are_left_out(self):
+        """AskUserQuestion 以外のツールの結果は、toolUseResult に answers があっても元の指示に入らない。"""
+        result = answers_result({"他の質問マーカー": "他の回答マーカー"})
+        with self.subTest(確認="同じ結果でも AskUserQuestion なら入る"):
+            request = self.request_from(*tool_result_lines(result))
+            self.assert_in_order(request, "他の質問マーカー", "他の回答マーカー")
+
+        other_tool = tool_result_lines(result, tool_name="Bash", tool_use_id="repl_other")
+        cases = {
+            "本文が空": other_tool,
+            "本文がある": tool_result_lines(
+                result, body="他の本文マーカー", tool_name="Bash", tool_use_id="repl_other"
+            ),
+            "対応するツールの呼び出しが無い": other_tool[1:],
+        }
+        for label, lines in cases.items():
+            with self.subTest(結果=label):
+                request = self.request_from(*lines)
+                for marker in ("他の質問マーカー", "他の回答マーカー", "他の本文マーカー"):
+                    self.assertNotIn(marker, request)
+
+    def test_unusable_results_do_not_affect_other_instructions(self):
+        """toolUseResult や answers が想定外の形でも審査に進み、ほかの発言と回答は元の指示に入る。"""
+        results: dict[str, Any] = {
+            "toolUseResult が文字列": "Error: interrupted",
+            "toolUseResult が null": None,
+            "toolUseResult が無い": ABSENT,
+            "toolUseResult が配列": [{"answers": {"質問": "回答"}}],
+            "answers が無い": answers_result(ABSENT),
+            "answers が null": answers_result(None),
+            "answers が文字列": answers_result("回答"),
+            "answers が配列": answers_result(["回答"]),
+            "answers が空": answers_result({}),
+            "回答が数値": answers_result({"質問": 3}),
+            "回答が null": answers_result({"質問": None}),
+            "回答がオブジェクト": answers_result({"質問": {"label": "回答"}}),
+            "回答が文字列以外を含む配列": answers_result({"質問": [3, None]}),
+        }
+        for label, result in results.items():
+            with self.subTest(形=label):
+                request = self.request_from(
+                    *tool_result_lines(result),
+                    {"type": "user", "message": {"role": "user", "content": "後続の発言マーカー"}},
+                )
+                self.assertIn("後続の発言マーカー", request)
+
+    def test_usable_answers_survive_next_to_unusable_values(self):
+        """想定外の形の値と並んでいても、読み取れる回答は元の指示に入る。"""
+        results = {
+            "別の質問の回答が数値": answers_result({"数の質問": 3, "読める質問": "読める回答"}),
+            "選択の一部が数値": answers_result({"読める質問": [3, "読める回答"]}),
+            "annotations が文字列": answers_result({"読める質問": "読める回答"}, "補足"),
+            "annotations の値が文字列": answers_result(
+                {"読める質問": "読める回答"}, {"読める質問": "補足"}
+            ),
+            "notes が数値": answers_result(
+                {"読める質問": "読める回答"}, {"読める質問": {"notes": 3}}
+            ),
+        }
+        for label, result in results.items():
+            with self.subTest(形=label):
+                request = self.request_from(*tool_result_lines(result))
+                self.assert_in_order(request, "読める質問", "読める回答")
+
+
+class TestArrayMessages(RequestCase):
+    """content がブロックの配列になっている発言の行。"""
+
+    def test_text_blocks_sent_by_a_human_are_included(self):
+        """人が送った配列形式の発言は、画像と同居していても text ブロックがすべて元の指示に入る。"""
+        image = {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": "aW1hZ2U="},
+        }
+        text = text_block("続けて。配列マーカー-1")
+        lines = {
+            "作業中に送った発言": human_message(text, promptSource="queued"),
+            "画像の後の文": human_message(image, text),
+            "画像の前の文": human_message(text, image),
+            "除外のフラグがすべて false": human_message(
+                text, isMeta=False, isCompactSummary=False, isVisibleInTranscriptOnly=False
+            ),
+        }
+        for label, line in lines.items():
+            with self.subTest(行=label):
+                self.assertIn("続けて。配列マーカー-1", self.request_from(line))
+        with self.subTest(行="複数の文"):
+            request = self.request_from(human_message(text, image, text_block("配列マーカー-2")))
+            self.assert_in_order(request, "続けて。配列マーカー-1", "配列マーカー-2")
+
+    def test_lines_not_known_to_be_human_are_left_out(self):
+        """origin.kind がちょうど "human" でない配列形式の行（中断の通知を含む）は元の指示に入らない。"""
+        body = text_block("[Request interrupted by user] 出所マーカー")
+        with self.subTest(確認='同じ本文でも origin.kind が "human" なら入る'):
+            self.assertIn("出所マーカー", self.request_from(human_message(body)))
+
+        origins: dict[str, Any] = {
+            "origin が無い": ABSENT,
+            "origin が null": None,
+            'origin が文字列 "human"': "human",
+            "origin が配列": [{"kind": "human"}],
+            "origin が true": True,
+            "kind が無い": {},
+            "kind が null": {"kind": None},
+            "kind が peer": {"kind": "peer"},
+            "kind が task-notification": {"kind": "task-notification"},
+            "kind が大文字始まり": {"kind": "Human"},
+            "kind が配列": {"kind": ["human"]},
+        }
+        for label, origin in origins.items():
+            with self.subTest(出所=label):
+                request = self.request_from(human_message(body, origin=origin))
+                self.assertNotIn("出所マーカー", request)
+
+    def test_lines_whose_flags_are_not_exactly_false_are_left_out(self):
+        """isMeta・isCompactSummary・isVisibleInTranscriptOnly のどれかが真偽値の false 以外なら、配列形式の行も元の指示に入らない。"""
+        body = text_block("フラグ付きマーカー")
+        with self.subTest(確認="フラグが無ければ入る"):
+            self.assertIn("フラグ付きマーカー", self.request_from(human_message(body)))
+
+        values = {"true": True, '文字列 "false"': "false", "0": 0, "null": None}
+        for flag in ("isMeta", "isCompactSummary", "isVisibleInTranscriptOnly"):
+            for label, value in values.items():
+                with self.subTest(キー=flag, 値=label):
+                    request = self.request_from(human_message(body, **{flag: value}))
+                    self.assertNotIn("フラグ付きマーカー", request)
+
+    def test_text_starting_with_an_angle_bracket_is_left_out(self):
+        """配列形式の発言でも、< で始まる text ブロックは元の指示に入らない。"""
+        tagged = text_block("<system-reminder>タグ付きマーカー</system-reminder>")
+        with self.subTest(行="タグだけ"):
+            self.assertNotIn("タグ付きマーカー", self.request_from(human_message(tagged)))
+
+        mixed = self.request_from(human_message(text_block("普通の文マーカー"), tagged))
+        with self.subTest(行="普通の文とタグ", 確認="普通の文は入る"):
+            self.assertIn("普通の文マーカー", mixed)
+        with self.subTest(行="普通の文とタグ", 確認="タグは入らない"):
+            self.assertNotIn("タグ付きマーカー", mixed)
+
+        with self.subTest(行="空白の後に <"):
+            request = self.request_from(human_message(text_block(" <b>空白始まりマーカー</b>")))
+            self.assertIn(" <b>空白始まりマーカー</b>", request)
+
+    def test_messages_and_answers_keep_the_transcript_order(self):
+        """文字列の発言・配列形式の発言・回答は、トランスクリプトに現れた順で元の指示に入る。"""
+
+        def typed(content: str) -> dict[str, Any]:
+            return {"type": "user", "message": {"role": "user", "content": content}}
+
+        request = self.request_from(
+            human_message(text_block("順序マーカー-1")),
+            typed("順序マーカー-2"),
+            *tool_result_lines(answers_result({"順序の質問-3": "順序の回答-3"})),
+            typed("順序マーカー-4"),
+            *tool_result_lines({}, body="順序の本文-5", tool_use_id="toolu_order"),
+            human_message(text_block("順序マーカー-6")),
+        )
+
+        self.assert_in_order(
+            request,
+            REQUEST_LAST,
+            "順序マーカー-1",
+            "順序マーカー-2",
+            "順序の質問-3",
+            "順序の回答-3",
+            "順序マーカー-4",
+            "順序の本文-5",
+            "順序マーカー-6",
+        )
 
 
 class TestGuards(PreHookCase):

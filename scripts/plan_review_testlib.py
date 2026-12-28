@@ -879,6 +879,62 @@ def claude_transcript_lines() -> list[Any]:
     ]
 
 
+# 行の組み立てで「キーごと無い」を表す値（null と区別する）。
+ABSENT: Any = object()
+
+
+def _without_absent(line: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in line.items() if value is not ABSENT}
+
+
+def tool_result_lines(
+    tool_use_result: Any,
+    *,
+    body: Any = "",
+    tool_name: str = "AskUserQuestion",
+    tool_use_id: str = "repl_ask",
+) -> list[dict[str, Any]]:
+    """ツールの呼び出しと、結果を ``toolUseResult`` に持つ行の 2 行。
+
+    ``body`` は tool_result の本文。Claude Code 2.1.347 以降の AskUserQuestion では空のことが多い。
+    """
+    tool_use = {"type": "tool_use", "id": tool_use_id, "name": tool_name, "input": {}}
+    tool_result = _without_absent(
+        {"type": "tool_result", "tool_use_id": tool_use_id, "content": body, "is_error": False}
+    )
+    return [
+        {"type": "assistant", "message": {"role": "assistant", "content": [tool_use]}},
+        _without_absent(
+            {
+                "type": "user",
+                "message": {"role": "user", "content": [tool_result]},
+                "toolUseResult": tool_use_result,
+            }
+        ),
+    ]
+
+
+def answers_result(answers: Any, annotations: Any = ABSENT) -> dict[str, Any]:
+    """AskUserQuestion の ``toolUseResult``。"""
+    return _without_absent({"questions": [], "answers": answers, "annotations": annotations})
+
+
+def text_block(text: str) -> dict[str, Any]:
+    return {"type": "text", "text": text}
+
+
+def human_message(*blocks: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    """人が送った、``content`` が配列の行。``changes`` で行のキーを差し替える（ABSENT で取り除く）。"""
+    return _without_absent(
+        {
+            "type": "user",
+            "message": {"role": "user", "content": list(blocks)},
+            "origin": {"kind": "human"},
+            **changes,
+        }
+    )
+
+
 class ExitPlanModeHookCase(PlanReviewHarness):
     """ExitPlanMode の payload・2 本のフックの起動・承認の記録の読み書きを用意する土台。"""
 
