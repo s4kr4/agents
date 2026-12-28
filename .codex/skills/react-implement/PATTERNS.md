@@ -26,16 +26,6 @@ function TodoList({ items, onItemClick }: TodoListProps) {
     </div>
   );
 }
-
-// ❌ 悪い例: アロー関数形式（非推奨）
-const TodoList = ({ items, onItemClick }: TodoListProps) => {
-  // ...
-};
-
-// ❌ 悪い例: クラスコンポーネント（禁止）
-class TodoList extends React.Component<TodoListProps> {
-  // ...
-}
 ```
 
 ### 名前付きエクスポート（推奨）
@@ -49,11 +39,6 @@ export function UserCard({ user }: { user: User }) {
       <p>{user.email}</p>
     </div>
   );
-}
-
-// ❌ 非推奨: デフォルトエクスポート
-export default function UserCard({ user }: { user: User }) {
-  // ...
 }
 ```
 
@@ -244,9 +229,9 @@ function ProductList({ products }: { products: Product[] }) {
     setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'));
   }, []);
 
-  // ✅ useMemo: 計算結果のメモ化
+  // ✅ useMemo: 計算結果のメモ化（sort は配列自体を並べ替えるため、props を複製してから使う）
   const sortedProducts = useMemo(() => {
-    return products.sort((a, b) => {
+    return [...products].sort((a, b) => {
       if (sortOrder === 'asc') {
         return a.price - b.price;
       } else {
@@ -273,26 +258,7 @@ function ProductList({ products }: { products: Product[] }) {
 ### ref as prop
 
 ```typescript
-// ❌ 悪い例: forwardRef を新規使用（React 19+ では不要・非推奨）
-import { forwardRef } from 'react';
-
-interface InputProps {
-  label: string;
-}
-
-const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
-  { label },
-  ref,
-) {
-  return (
-    <label>
-      {label}
-      <input ref={ref} />
-    </label>
-  );
-});
-
-// ✅ 良い例: React 19+ では ref を通常の props として受け取れる
+// ✅ React 19+ では ref を通常の props として受け取れる
 interface InputProps {
   label: string;
   ref?: React.Ref<HTMLInputElement>;
@@ -353,37 +319,7 @@ function useTodoManager() {
 
 ### データフェッチングのカスタムフック
 
-#### 素の fetch を使う場合
-
-```typescript
-function useFetch<T>(url: string) {
-  const [data, setData] = useState<T | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Error | null>(null);
-
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        setLoading(true);
-        const response = await fetch(url);
-        if (!response.ok) {
-          throw new Error(`HTTP error! status: ${response.status}`);
-        }
-        const result = await response.json();
-        setData(result);
-      } catch (err) {
-        setError(err instanceof Error ? err : new Error('Unknown error'));
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchData();
-  }, [url]);
-
-  return { data, loading, error };
-}
-```
+素の `fetch` を使う場合は、[useEffect](#useeffect) の `AbortController` を使う形をカスタムフックに切り出す。
 
 #### TanStack Query を使う場合
 
@@ -432,9 +368,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     [theme, toggleTheme]
   );
 
-  return (
-    <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
-  );
+  // React 19+ では Context をそのまま Provider として使える
+  return <ThemeContext value={value}>{children}</ThemeContext>;
 }
 
 // ✅ カスタムフックでContextを利用
@@ -536,12 +471,7 @@ export const ExpensiveComponent = React.memo(function ExpensiveComponent({
   );
 });
 
-// ❌ 悪い例: 過度なメモ化（依存配列にcountがあり毎回再生成される）
-const handleClick = useCallback(() => {
-  setCount(count + 1);
-}, [count]);
-
-// ✅ 良い例: 関数形式のsetStateで依存配列を不要に
+// ✅ 関数形式のsetStateで依存配列を不要に
 const handleClick = useCallback(() => {
   setCount((prev) => prev + 1);
 }, []);
@@ -666,51 +596,4 @@ function useForm<T>(initialValues: T) {
 
   return { values, errors, handleChange, setErrors, resetForm };
 }
-```
-
----
-
-## テストパターン
-
-```typescript
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-
-describe('UserCard', () => {
-  // ✅ 基本的なレンダリングテスト
-  it('should render user information', () => {
-    render(<UserCard user={mockUser} />);
-    expect(screen.getByText('John Doe')).toBeInTheDocument();
-  });
-
-  // ✅ イベントハンドラのテスト
-  it('should call onEdit when edit button is clicked', () => {
-    const handleEdit = vi.fn();
-    render(<UserCard user={mockUser} onEdit={handleEdit} />);
-    fireEvent.click(screen.getByRole('button', { name: /edit/i }));
-    expect(handleEdit).toHaveBeenCalledWith(mockUser);
-  });
-
-  // ✅ 非同期処理のテスト
-  it('should load user data', async () => {
-    render(<UserProfile userId="1" />);
-    expect(screen.getByText(/loading/i)).toBeInTheDocument();
-    await waitFor(() => {
-      expect(screen.getByText('John Doe')).toBeInTheDocument();
-    });
-  });
-});
-
-// ✅ カスタムフックのテスト
-import { renderHook, act } from '@testing-library/react';
-
-describe('useTodoManager', () => {
-  it('should add a new todo', () => {
-    const { result } = renderHook(() => useTodoManager());
-    act(() => {
-      result.current.addTodo('New task');
-    });
-    expect(result.current.todos).toHaveLength(1);
-    expect(result.current.todos[0].title).toBe('New task');
-  });
-});
 ```

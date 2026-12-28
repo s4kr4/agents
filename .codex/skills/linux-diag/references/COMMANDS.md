@@ -227,8 +227,7 @@ ip -s link        # インターフェース統計
 cat /proc/net/dev
 
 # ポート到達確認
-nc -zv hostname 80
-telnet hostname 80
+timeout 3 bash -c '</dev/tcp/hostname/80' && echo open
 ```
 
 ### Level 3: 高度
@@ -508,7 +507,7 @@ atop  # 要インストール
 | 原因不明エラー | `dmesg \| tail` | `journalctl -p err` |
 | GPU問題 | `nvidia-smi` | `nvidia-smi -q`, `dmesg \| grep nvidia` |
 | xrdp黒画面 | `systemctl status xrdp` | `journalctl -u xrdp`, `~/.xorgxrdp.*.log` |
-| コンテナ内GPU不可 | `docker exec <c> nvidia-smi` | `docker inspect`, Persistence Mode確認 |
+| コンテナ内GPU不可 | `docker exec <c> nvidia-smi` | SKILL.md の「コンテナ内で GPU が使えない場合」 |
 | デバイス権限拒否 | `groups`, `ls -la /dev/dri/` | `getfacl`, `id` |
 
 ---
@@ -544,10 +543,10 @@ nvcc --version  # CUDA toolkit インストール時
 nvidia-smi -q
 nvidia-smi -q | head -50
 
-# Persistence Mode確認（重要！）
+# Persistence Mode確認
 nvidia-smi -q | grep "Persistence Mode"
-# Disabled → GPUがスリープする可能性あり（問題の原因になりやすい）
-# Enabled → 常時稼働（推奨）
+# Disabled → 使用中のプロセスが無いとドライバーの状態が解放される
+# Enabled → ドライバーの状態を保持する
 
 # Persistence Mode有効化
 sudo nvidia-smi -pm 1
@@ -669,7 +668,7 @@ sudo usermod -aG video $USER
 # udevルール追加（永続化）
 sudo tee /etc/udev/rules.d/99-drm.rules <<EOF
 KERNEL=="card[0-9]*", SUBSYSTEM=="drm", MODE="0660", GROUP="video"
-KERNEL=="renderD[0-9]*", SUBSYSTEM=="drm", MODE="0660", GROUP="video"
+KERNEL=="renderD[0-9]*", SUBSYSTEM=="drm", MODE="0660", GROUP="render"
 EOF
 sudo udevadm control --reload-rules
 sudo udevadm trigger
@@ -772,10 +771,6 @@ cat /etc/docker/daemon.json | jq .
 docker compose down
 docker compose up -d
 
-# コンテナ内NVMLエラー時の確認
-# "Failed to initialize NVML: Unknown Error" → Persistence Mode確認
-nvidia-smi -q | grep "Persistence Mode"
-
 # Docker composeでのGPU設定例
 # deploy:
 #   resources:
@@ -786,26 +781,7 @@ nvidia-smi -q | grep "Persistence Mode"
 #           capabilities: [gpu, compute, utility, video]
 ```
 
-### コンテナ内GPU問題のチェックリスト
-
-```bash
-# 1. ホスト側でnvidia-smi動作確認
-nvidia-smi
-
-# 2. Persistence Mode確認
-nvidia-smi -q | grep "Persistence Mode"
-# Disabled → 問題の原因！ sudo nvidia-smi -pm 1 で有効化
-
-# 3. コンテナ内でnvidia-smi
-docker exec <container_name> nvidia-smi
-# "Failed to initialize NVML" → Persistence Mode無効が原因の可能性大
-
-# 4. nvidia-container-toolkit確認
-nvidia-container-cli info
-
-# 5. Dockerデーモン設定
-cat /etc/docker/daemon.json
-```
+コンテナ内で GPU が使えない場合の切り分けは、[SKILL.md](../SKILL.md) の「コンテナ内で GPU が使えない場合」を参照する。
 
 ---
 
@@ -866,17 +842,6 @@ cat /etc/pam.d/xrdp-sesman
 ### Level 3: 高度
 
 ```bash
-# udevルールでデバイス権限を永続化
-sudo tee /etc/udev/rules.d/99-custom.rules <<EOF
-# DRMデバイス（GPU）
-KERNEL=="card[0-9]*", SUBSYSTEM=="drm", MODE="0660", GROUP="video"
-KERNEL=="renderD[0-9]*", SUBSYSTEM=="drm", MODE="0660", GROUP="video"
-EOF
-
-# udevルール反映
-sudo udevadm control --reload-rules
-sudo udevadm trigger
-
 # capabilities確認（セキュリティ）
 getcap /path/to/binary
 # 例: getcap /usr/bin/ping

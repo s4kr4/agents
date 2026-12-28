@@ -113,7 +113,7 @@ React実装の逆引きリファレンスです。「〜したいとき」から
 |---|---|---|
 | マウント時にデータを取得したい | ①フレームワークの仕組み（Next.js の Server Components、React Router の loader 等）や TanStack Query 等の専用ライブラリを優先 ②どうしても依存を増やせない小規模ケースのみ素の `useEffect`（クリーンアップと競合状態対策必須） | [PATTERNS: useEffect](PATTERNS.md#useeffect) |
 | サブスクリプションを管理したい | `useEffect` のクリーンアップ関数で解除 | [PATTERNS: useEffect](PATTERNS.md#useeffect) |
-| データフェッチングを共通化したい | カスタムフック `useFetch<T>` を作る（TanStack Query 導入前提であればそちらを優先） | [PATTERNS: データフェッチング](PATTERNS.md#データフェッチングのカスタムフック) |
+| データフェッチングを共通化したい | TanStack Query を優先する。使えない場合は、`AbortController` を使う `useEffect` をカスタムフックに切り出す | [PATTERNS: データフェッチング](PATTERNS.md#データフェッチングのカスタムフック) |
 | キャッシュ付きデータ取得をしたい | TanStack Query を使う | [PATTERNS: TanStack Query](PATTERNS.md#tanstack-query-を使う場合) |
 | フォーム送信を処理したい | Actions（`<form action={fn}>`）＋ `useActionState`。送信中状態は `useFormStatus`、楽観的更新は `useOptimistic` | [PATTERNS: フォームハンドリング](PATTERNS.md#フォームハンドリング) |
 
@@ -145,12 +145,7 @@ React実装の逆引きリファレンスです。「〜したいとき」から
 
 ### テストを書きたい
 
-| やりたいこと | 方法 | 詳細 |
-|---|---|---|
-| コンポーネントの表示をテストしたい | `render` + `screen.getByText` | [PATTERNS: テストパターン](PATTERNS.md#テストパターン) |
-| イベントハンドラをテストしたい | `user-event` + `vi.fn()` | [PATTERNS: テストパターン](PATTERNS.md#テストパターン) |
-| 非同期処理をテストしたい | `waitFor` で結果を待つ | [PATTERNS: テストパターン](PATTERNS.md#テストパターン) |
-| カスタムフックをテストしたい | `renderHook` + `act` | [PATTERNS: テストパターン](PATTERNS.md#テストパターン) |
+`/ui-test` スキルを参照する。
 
 ---
 

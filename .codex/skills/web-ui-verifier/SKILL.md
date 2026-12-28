@@ -80,7 +80,7 @@ description: UI verification specialist. Verifies visual appearance, interaction
 
 ```bash
 # 名前付きセッションで起動（複数コマンドで状態を共有するため）
-playwright-cli -s=verify open http://localhost:3000/target-page
+playwright-cli -s=verify open --browser=chromium http://localhost:3000/target-page
 
 # desktop
 playwright-cli -s=verify resize 1280 720
