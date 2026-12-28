@@ -34,6 +34,11 @@ fi
 # モデル表示名を取得
 model_name=$(echo "$input" | jq -r '.model.display_name')
 
+# reasoning effort を取得
+# モデルが effort に対応していないと effort キーごと欠ける。jq -r は null を
+# 文字列 "null" として出力するため、文字列以外は空文字にそろえる。
+effort_level=$(echo "$input" | jq -r 'if (.effort.level | type) == "string" then .effort.level else "" end')
+
 # トークン使用量を取得
 context_window=$(echo "$input" | jq '.context_window')
 context_size=$(echo "$context_window" | jq '.context_window_size')
@@ -93,8 +98,8 @@ else
     section_project="$(ink256 51 "$project_name")"
 fi
 
-# モデル名セクション
-section_model="$(ink256 205 "$model_name")"
+# モデル名セクション（effort があれば「モデル名 (effort)」）
+section_model="$(ink256 205 "${model_name}${effort_level:+ ($effort_level)}")"
 
 # トークン使用量セクション
 section_tokens="$(ink purple "⛁ $token_display")"
@@ -138,7 +143,7 @@ else
 fi
 
 # ステータスライン出力
-# 1行目: user@host │ dirname@branchname │ モデル名
+# 1行目: user@host │ dirname@branchname │ モデル名 (effort)
 # 2行目: トークン使用量 │ レートリミット
 printf "%s\n%s\n" \
     "${section_user} ${sep} ${section_project} ${sep} ${section_model}" \

@@ -1005,6 +1005,47 @@ new_cache_root
 run_statusline json_fb_project XDG_CACHE_HOME="$root"
 assert_fb_line2 "60 件のうち frontmatter が true の 20 件を数えて FB:20 が出る" 20
 
+# --- 条件17: モデル名の横に reasoning effort を表示する
+# Claude Code は effort.level に low / medium / high / xhigh / max のいずれかを渡し、
+# 現在のモデルが effort に対応していなければ effort キーごと省く。
+
+# json_baseline のトップレベルに effort_fields（JSON オブジェクト）を足したもの。
+effort_fields='{}'
+json_effort() {
+    json_baseline | jq --argjson extra "$effort_fields" '. + $extra'
+}
+
+# assert_effort_output <effort_fields> <期待する1行目>
+assert_effort_output() {
+    effort_fields="$1"
+    new_cache_root
+    run_statusline json_effort XDG_CACHE_HOME="$root"
+    assert_eq "$1: 標準出力が期待する 2 行と一致する" "$2
+$expected_line2_baseline" "$run_out"
+    assert_eq "$1: 標準エラーが空" "" "$run_err"
+    assert_eq "$1: 終了コードが 0" "0" "$run_rc"
+}
+
+start_test "effort.level があるとき、モデル名の直後に半角スペースと丸括弧で表示し、2 行目は変わらない"
+for level in low medium high xhigh max; do
+    assert_effort_output "{\"effort\":{\"level\":\"$level\"}}" "$expected_line1 ($level)"
+done
+
+start_test "effort.level が文字列でない・空文字・null のとき、または effort が無いとき、モデル名だけを表示する"
+for fields in \
+    '{}' \
+    '{"effort":null}' \
+    '{"effort":{}}' \
+    '{"effort":{"level":null}}' \
+    '{"effort":{"level":""}}' \
+    '{"effort":{"level":3}}' \
+    '{"effort":{"level":true}}' \
+    '{"effort":{"level":false}}' \
+    '{"effort":{"level":["high"]}}' \
+    '{"effort":{"level":{"name":"high"}}}'; do
+    assert_effort_output "$fields" "$expected_line1"
+done
+
 # ---------------------------------------------------------------------------
 printf '\n---------------------------------------------\n'
 printf 'passed: %d  failed: %d\n' "$pass_count" "$fail_count"
