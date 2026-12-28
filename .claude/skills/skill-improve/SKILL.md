@@ -25,22 +25,19 @@ description: スキルのフィードバックを分析してSKILL.mdを改善�
 1. `{cwd}/.claude/skills/*/feedback/` と `~/.claude/skills/*/feedback/` の両方を走査し、`processed/` を除く `.md` ファイルを持つスキルを列挙する。両方に同名スキルの feedback が存在する場合は統合して1スキルとして扱う（FB件数は合算する）。ただし以下は走査・改善対象から除外する:
    - スキル名にコロン (`:`) を含むスキル（plugin skill: `codex:setup` など）
    - `~/.claude/skills/<name>/SKILL.md` および `{cwd}/.claude/skills/<name>/SKILL.md` のいずれも存在しないスキル（Claude Code 組み込み skill: `update-config`, `review`, `init` など）
-2. 各スキルについて、シグナルを持つフィードバック（`has_signals: true` または手動作成）の件数をカウントする
-3. 結果をサマリー表示する:
+2. 結果をサマリー表示する:
 
 ```
 ## フィードバックスキャン結果
 
-| スキル | FB件数 | 実質件数 | 対象 |
-|--------|--------|---------|------|
-| tdd | 5 | 3 (signal) | ✅ |
-| ts-implement | 2 | 0 (signal) | - |
-| react-implement | 4 | 2 (signal) | ✅ |
+| スキル | FB件数 |
+|--------|--------|
+| tdd | 5 |
+| react-implement | 4 |
 ```
 
-4. 実質件数が **1件以上**のスキルを改善対象とする
-5. 対象が0件の場合、「改善対象のスキルはありません」と伝えて終了する
-6. 対象がある場合、一覧を示して AskUserQuestion で確認する:
+3. 対象が0件の場合、「改善対象のスキルはありません」と伝えて終了する
+4. 対象がある場合、一覧を示して AskUserQuestion で確認する:
    - 単一選択の質問で、選択肢を「全て実行（Recommended）」「一部だけ実行」「キャンセル」にする。質問文に対象スキルの名前を入れる
    - 「一部だけ実行」が選ばれたら、対象スキルを選択肢にした複数選択の質問で尋ねる（1問につき4件まで。5件以上は質問を分ける）
    - AskUserQuestion が使えない環境では、次の文面で尋ねる:
@@ -52,7 +49,7 @@ description: スキルのフィードバックを分析してSKILL.mdを改善�
 - `cancel`: キャンセル
 ```
 
-7. 承認後、対象スキルごとにステップ 2〜8 を繰り返す
+5. 承認後、対象スキルごとにステップ 2〜8 を繰り返す
 
 ### 2. ファイルの読み込み
 
@@ -67,7 +64,7 @@ description: スキルのフィードバックを分析してSKILL.mdを改善�
   - `{cwd}/.claude/skills/{target}/feedback/` 配下の全 `.md` ファイル（`processed/` サブディレクトリは除く）
   - `~/.claude/skills/{target}/feedback/` 配下の全 `.md` ファイル（`processed/` サブディレクトリは除く）
 
-**`source: orchestrator` ファイルの扱い**: `source: orchestrator` フィールドを持つファイルは、オーケストレーターがワークフローイベント発生時（development-workflow.md 参照）にその場で記録したものです。常に `has_signals: true` を持つため実質件数にカウントします。イベント種別・根本原因が構造化されているため、分析時は優先的に扱ってください。
+**`source: orchestrator` ファイルの扱い**: `source: orchestrator` フィールドを持つファイルは、オーケストレーターがワークフローイベント発生時（development-workflow.md 参照）にその場で記録したものです。イベント種別・根本原因が構造化されているため、分析時は優先的に扱ってください。
 
 > [!NOTE]
 > ここでの `{cwd}` はスキル実行時の作業ディレクトリ（プロジェクトルート）を指す。

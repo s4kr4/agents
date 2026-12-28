@@ -5,145 +5,60 @@ description: pnpm の基本設定、モノレポ運用、依存 build script 制
 
 # pnpm Hardening
 
-pnpm の設定を追加・更新するときに使う。特に以下の依頼で使う。
+pnpm 11 以降を前提に、既定から変える設定とその理由を示す。
+最初に `packageManager` とルートの `pnpm-workspace.yaml` で版を確かめる。10 系なら、設定を足す前に版を上げるかをユーザーに確認する（既定値と設定キーが 11 で大きく変わったため）。
 
-- pnpm の基本設定を見直したい
-- モノレポ向けに pnpm を整えたい
-- ゼロデイ対策やサプライチェーン防御を入れたい
-- `minimumReleaseAge`、`allowBuilds`、`trustPolicy` などを導入したい
-- `latest` 指定や緩い package manager 運用をやめたい
+## 置き場所
 
-## 先に見るファイル
+- **`pnpm-workspace.yaml`**: pnpm の設定はすべてここに置く
+- **ルートの `package.json`**: `packageManager` で版を固定する。`pnpm` フィールドは 11 以降読まれない
+- **`.npmrc`**: 認証とレジストリだけを置く。11 以降、pnpm 固有の設定はここから読まれない
 
-- ルート `package.json`
-- ワークスペース配下の `package.json`
-- `pnpm-workspace.yaml`
-- 既存の `.npmrc`
-- `pnpm-lock.yaml`
-- セットアップスクリプトや CI 設定
+12 では、版を固定したプロジェクトの `pnpm-workspace.yaml` に未知のキーがあると `ERR_PNPM_UNRECOGNIZED_WORKSPACE_SETTINGS` で失敗する。版を上げるときは、廃止されたキーを先に消す。
 
-## 進め方
+## 推奨設定
 
-1. 現在の pnpm バージョンを確認する。
-2. どの設定をどこに置くべきか決める。
-3. 既存運用を壊さない範囲でセキュリティ設定を追加する。
-4. install script を使う依存を棚卸しして、許可リストを明示する。
-5. `pnpm install`、`pnpm run`、CI、セットアップスクリプトへの影響を確認する。
+```yaml
+# 公開直後の版を避ける。既定も 1440 だが、明示すると minimumReleaseAgeStrict が有効になる
+minimumReleaseAge: 1440
 
-## 置き場所の原則
+# 信頼の証跡が以前の版より弱くなった公開物を拒否する（既定は off）
+trustPolicy: no-downgrade
+# 古い公開物まで縛ると導入の手間が大きいため、直近 7 日に限る（単位は分）
+trustPolicyIgnoreAfter: 10080
 
-- `pnpm-workspace.yaml`
-  ワークスペース全体に効かせたい pnpm 設定を置く。モノレポ方針と防御設定の第一候補。
-- ルート `package.json`
-  `packageManager`、ルート scripts、ワークスペース全体の依存管理方針を置く。
-- 各 package の `package.json`
-  `packageManager` の整合や、その package 固有の scripts を管理する。
-- `.npmrc`
-  レジストリ、認証、CLI の補助設定向け。ワークスペースの運用方針そのものは `pnpm-workspace.yaml` を優先する。
+# node_modules が古い状態で script を実行しない（既定の install は自動で install する）
+verifyDepsBeforeRun: error
 
-## 推奨ベースライン
+# 固定した版と違う pnpm での実行をエラーにする（既定の download は固定した版を取得して実行する）
+pmOnFail: error
 
-pnpm 10 系では、まず以下を検討する。
+# install script を許可する依存だけを列挙する
+allowBuilds:
+  esbuild: true
+```
 
-- `packageManager` を固定する
-- `packageManagerStrictVersion: true`
-- `verifyDepsBeforeRun: error`
-- `minimumReleaseAge`
-- `trustPolicy: no-downgrade`
-- `blockExoticSubdeps: true`
-- `strictDepBuilds: true`
-- `allowBuilds`
+- `blockExoticSubdeps` と `strictDepBuilds` は 11 以降の既定が `true`。`false` に変えられていないことだけを確かめる
+- `pmOnFail` は、端末ごとの版の差をなくすだけなら既定の `download` で足りる
+- `allowBuilds` には、install のログで必要と確かめた依存だけを書く。`dangerouslyAllowAllBuilds` は使わない
+- 依存の版に `latest` を指定しない。再現性が無く、差分の確認もできないため
 
-バージョンの `latest` 指定は再現性と審査性が落ちるので、基本は固定版か少なくとも意図のある range に変える。
+## 10 系からの移行
 
-## モノレポでの判断基準
+| 廃止されたキー | 置き換え先 |
+| --- | --- |
+| `packageManagerStrictVersion: true` | `pmOnFail: error` |
+| `packageManagerStrict: false` | `pmOnFail: warn` |
+| `managePackageManagerVersions: false` | `pmOnFail: ignore` |
+| `onlyBuiltDependencies` ほか build 許可のキー | `allowBuilds` |
 
-- 全 package で `packageManager` を揃える。
-- build script の許可はルート方針で一元管理する。
-- セットアップスクリプトから `pnpm install` を分離したほうがよい場合がある。
-  `verifyDepsBeforeRun` を有効にすると、未 install 状態の `pnpm run ...` は失敗する。
-- `pnpm install` 前提の手順は README や `setup.sh` に明示する。
+## 変更後に確かめること
 
-## build script 制御
+- `verifyDepsBeforeRun: error` では、install 前の `pnpm run` が失敗する。`pnpm run setup` のような script の中で `pnpm install` を呼ぶ構成は動かなくなるため、install を先に行う手順へ分け、README と CI も合わせる
+- lockfile に意図しない更新が混ざっていない
 
-pnpm 10.26 以降では `allowBuilds` を優先する。古い `onlyBuiltDependencies` より意図が明確で、新規依存の混入にも強い。
+## 参考
 
-方針:
-
-- 必要なネイティブ依存だけを `true` で許可する
-- 何となく広く許可しない
-- `dangerouslyAllowAllBuilds` は使わない
-
-よく許可候補になりやすいもの:
-
-- `sharp`
-- `better-sqlite3`
-- `esbuild`
-
-ただし実際に必要かは lockfile と install ログで確認する。
-
-## ゼロデイ・サプライチェーン防御
-
-- `minimumReleaseAge`
-  公開直後の版を一定時間入れない。まずは 1440 分を基準に検討する。
-- `trustPolicy: no-downgrade`
-  既存より trust evidence が弱い公開物への切り替えを拒否する。
-- `trustPolicyIgnoreAfter`
-  古い公開物まで厳密に縛ると運用コストが高いときに使う。
-- `blockExoticSubdeps: true`
-  推移依存経由の git / tarball 流入を抑える。
-
-## バージョン制約
-
-追加する設定が、今の pnpm で解釈できるかを先に確認する。特に以下は version gate がある。
-
-- `minimumReleaseAge`: pnpm >= 10.16
-- `trustPolicy`: pnpm >= 10.21
-- `trustPolicyIgnoreAfter`: pnpm >= 10.27
-- `blockExoticSubdeps`: pnpm >= 10.26
-- `allowBuilds`: pnpm >= 10.26
-
-足りない場合は、先に `packageManager` を更新する。
-
-## 変更時のチェック
-
-- `latest` 指定を残していないか
-- `packageManager` が全 package で揃っているか
-- install script 許可が最小権限になっているか
-- `pnpm run setup` や CI が `verifyDepsBeforeRun` で壊れないか
-- lockfile の意図しない更新が混ざっていないか
-
-## 出力の仕方
-
-変更提案や実装時は、以下を短く説明する。
-
-- 何をどのファイルに置いたか
-- その設定が何を防ぐか
-- 互換性上の前提 pnpm バージョン
-- 実行フロー変更の有無
-
-## よくある修正パターン
-
-### 1. `latest` を使わない
-
-- `package.json` の `latest` を lockfile か明示版へ固定する
-- 再 install で差分を確認する
-
-### 2. `onlyBuiltDependencies` から `allowBuilds` へ移す
-
-- 旧設定を消す
-- `pnpm-workspace.yaml` に `allowBuilds` を追加する
-- 必要依存だけ `true` にする
-
-### 3. `verifyDepsBeforeRun` で setup が壊れる
-
-- `pnpm install` を `setup.sh` の外に出す
-- セットアップ手順に `pnpm install` 前提を明記する
-
-### 4. ゼロデイ対策を最小構成で入れる
-
-- `minimumReleaseAge`
-- `blockExoticSubdeps`
-- `packageManagerStrictVersion`
-
-必要なときだけ `trustPolicy` を足す。
+- 設定の一覧: https://pnpm.io/settings
+- 11 の変更点: https://pnpm.io/blog/releases/11.0
+- 12 の変更点: https://pnpm.io/blog/releases/12.0

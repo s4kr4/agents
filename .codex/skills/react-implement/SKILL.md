@@ -85,7 +85,7 @@ React実装の逆引きリファレンスです。「〜したいとき」から
 | エクスポートしたい | 名前付きエクスポート（`export function`）を使う | [PATTERNS: 名前付きエクスポート](PATTERNS.md#名前付きエクスポート推奨) |
 | 再利用可能なリストを作りたい | ジェネリックPropsでレンダー関数を受け取る | [PATTERNS: ジェネリックProps](PATTERNS.md#ジェネリックprops) |
 | ランタイムエラーをキャッチしたい | ErrorBoundary（クラスコンポーネント）を使う | [PATTERNS: エラーバウンダリ](PATTERNS.md#エラーバウンダリ) |
-| ref を親から受け取りたい | React 19+ では ref は通常の props として受け取れる（`forwardRef` は不要・非推奨） | [PATTERNS: ref as prop](PATTERNS.md#ref-as-prop) |
+| ref を親から受け取りたい | React 19+ では ref は通常の props として受け取れる（新規コードに `forwardRef` は不要） | [PATTERNS: ref as prop](PATTERNS.md#ref-as-prop) |
 
 ### Propsの型を定義したい
 
@@ -93,7 +93,7 @@ React実装の逆引きリファレンスです。「〜したいとき」から
 |---|---|---|
 | 基本的なProps型を定義したい | `interface` でProps型を定義する | [PATTERNS: 基本的なProps型](PATTERNS.md#基本的なprops型) |
 | 汎用的な型パラメータを使いたい | ジェネリック `<T>` でコンポーネントを定義 | [PATTERNS: ジェネリックProps](PATTERNS.md#ジェネリックprops) |
-| イベントハンドラの型を指定したい | フォーム送信は `React.SubmitEvent<HTMLFormElement>`、値変更は `React.ChangeEvent` / `React.InputEvent` を用途別に使う（`React.FormEvent` は @types/react 19.2.14+ で非推奨・TS6385） | [PATTERNS: イベントハンドラの型](PATTERNS.md#イベントハンドラの型) |
+| イベントハンドラの型を指定したい | フォーム送信は `React.SubmitEvent<HTMLFormElement>`、値変更は `React.ChangeEvent` / `React.InputEvent` を用途別に使う（`React.FormEvent` は @types/react で非推奨・TS6385） | [PATTERNS: イベントハンドラの型](PATTERNS.md#イベントハンドラの型) |
 
 ### 状態を管理したい
 
@@ -111,7 +111,7 @@ React実装の逆引きリファレンスです。「〜したいとき」から
 
 | やりたいこと | 方法 | 詳細 |
 |---|---|---|
-| マウント時にデータを取得したい | ①フレームワークのデータローダー（Next.js の loader 等）や TanStack Query 等の専用ライブラリを優先 ②どうしても依存を増やせない小規模ケースのみ素の `useEffect`（クリーンアップと競合状態対策必須） | [PATTERNS: useEffect](PATTERNS.md#useeffect) |
+| マウント時にデータを取得したい | ①フレームワークの仕組み（Next.js の Server Components、React Router の loader 等）や TanStack Query 等の専用ライブラリを優先 ②どうしても依存を増やせない小規模ケースのみ素の `useEffect`（クリーンアップと競合状態対策必須） | [PATTERNS: useEffect](PATTERNS.md#useeffect) |
 | サブスクリプションを管理したい | `useEffect` のクリーンアップ関数で解除 | [PATTERNS: useEffect](PATTERNS.md#useeffect) |
 | データフェッチングを共通化したい | カスタムフック `useFetch<T>` を作る（TanStack Query 導入前提であればそちらを優先） | [PATTERNS: データフェッチング](PATTERNS.md#データフェッチングのカスタムフック) |
 | キャッシュ付きデータ取得をしたい | TanStack Query を使う | [PATTERNS: TanStack Query](PATTERNS.md#tanstack-query-を使う場合) |
@@ -141,14 +141,14 @@ React実装の逆引きリファレンスです。「〜したいとき」から
 | 高コストな計算をキャッシュしたい | `useMemo` を使う | [PATTERNS: useMemo](PATTERNS.md#usecallback-と-usememo) |
 | 大量データを効率的に表示したい | Virtual scrolling を導入 | - |
 
-**注意**: React Compiler 使用時は `React.memo` / `useCallback` / `useMemo` は不要。最適化は**計測してから**実施する。
+**注意**: React Compiler 使用時は、新規コードの `React.memo` / `useCallback` / `useMemo` は原則不要。既存のメモ化は、外した影響を確かめられないなら残す。最適化は**計測してから**実施する。
 
 ### テストを書きたい
 
 | やりたいこと | 方法 | 詳細 |
 |---|---|---|
 | コンポーネントの表示をテストしたい | `render` + `screen.getByText` | [PATTERNS: テストパターン](PATTERNS.md#テストパターン) |
-| イベントハンドラをテストしたい | `fireEvent` + `vi.fn()` | [PATTERNS: テストパターン](PATTERNS.md#テストパターン) |
+| イベントハンドラをテストしたい | `user-event` + `vi.fn()` | [PATTERNS: テストパターン](PATTERNS.md#テストパターン) |
 | 非同期処理をテストしたい | `waitFor` で結果を待つ | [PATTERNS: テストパターン](PATTERNS.md#テストパターン) |
 | カスタムフックをテストしたい | `renderHook` + `act` | [PATTERNS: テストパターン](PATTERNS.md#テストパターン) |
 

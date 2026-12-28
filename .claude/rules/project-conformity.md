@@ -47,7 +47,7 @@ description: プロジェクト準拠ガイドライン。プロジェクト固�
 ### 依存管理
 
 - プロジェクトのパッケージマネージャーに従う（npm / yarn / pnpm / bun 等）
-- ロックファイルの種類で判断: `package-lock.json` → npm、`yarn.lock` → yarn、`pnpm-lock.yaml` → pnpm、`bun.lockb` → bun
+- ロックファイルの種類で判断: `package-lock.json` → npm、`yarn.lock` → yarn、`pnpm-lock.yaml` → pnpm、`bun.lock`（旧形式は `bun.lockb`）→ bun
 
 ### ディレクトリ構造
 

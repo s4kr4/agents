@@ -124,7 +124,7 @@ development-workflow.md の「スキルフィードバックの記録」節に�
 
 ### frontmatter
 
-「保存するファイルのフォーマット」の frontmatter（`skill` / `date` / `has_signals: true`）に加えて `source: orchestrator` を付ける。`session_id` は不明であれば省略してよい。
+「保存するファイルのフォーマット」の frontmatter（`skill` / `date` / `has_signals: true`）に加えて `source: orchestrator` を付ける。
 
 ### 本文フォーマット
 

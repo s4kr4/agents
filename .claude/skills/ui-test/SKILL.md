@@ -372,32 +372,37 @@ describe('ConfirmDialog', () => {
   });
 
   describe('表示時の操作', () => {
-    test('「確認」ボタンを押すと、ダイアログが閉じて確認アクションが実行される', () => {
+    test('「確認」ボタンを押すと、確認の操作が親に通知される', async () => {
+      const user = userEvent.setup();
       const onConfirm = vi.fn();
       render(<ConfirmDialog isOpen={true} onConfirm={onConfirm} onCancel={vi.fn()} />);
 
-      fireEvent.click(screen.getByRole('button', { name: '確認' }));
+      await user.click(screen.getByRole('button', { name: '確認' }));
       expect(onConfirm).toHaveBeenCalledOnce();
     });
 
-    test('オーバーレイをクリックすると、ダイアログが閉じる', () => {
+    test('オーバーレイをクリックすると、キャンセルの操作が親に通知される', async () => {
+      const user = userEvent.setup();
       const onCancel = vi.fn();
       render(<ConfirmDialog isOpen={true} onConfirm={vi.fn()} onCancel={onCancel} />);
 
-      fireEvent.click(screen.getByTestId('overlay'));
+      await user.click(screen.getByTestId('overlay'));
       expect(onCancel).toHaveBeenCalledOnce();
     });
 
-    test('Escape キーを押すと、ダイアログが閉じる', () => {
+    test('Escape キーを押すと、キャンセルの操作が親に通知される', async () => {
+      const user = userEvent.setup();
       const onCancel = vi.fn();
       render(<ConfirmDialog isOpen={true} onConfirm={vi.fn()} onCancel={onCancel} />);
 
-      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+      await user.keyboard('{Escape}');
       expect(onCancel).toHaveBeenCalledOnce();
     });
   });
 });
 ```
+
+操作は `@testing-library/user-event` で書く。`fireEvent` は、`user-event` が対応していない操作と、`user-event` を導入していないプロジェクトで使う。
 
 ---
 

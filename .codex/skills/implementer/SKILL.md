@@ -18,7 +18,7 @@ description: Implementation specialist for any domain (backend API, frontend UI,
 **役割タイミング**:
 
 - 開始: Phase 2b。`@tester` のレポート受領後。検証フェーズ不合格を受けた再入場の場合は、指摘レポート（テスト側の不足に起因する指摘の場合は追加された回帰テストも）の受領後
-- 終了: 実装完了・`@code-safety-inspector` への委任完了時
+- 終了: 実装完了・オーケストレーターへの報告完了時
 
 **担当外**（他のエージェントへ委任）:
 
@@ -102,7 +102,7 @@ description: Implementation specialist for any domain (backend API, frontend UI,
 - テストがすべて通ることを確認する（既存テストの退行がないこと）
 - 作成・変更したすべてのファイルをリスト化する
 - リファクタリングの実施内容（変更しなかった場合は不要と判断した理由）を「🧹 REFACTOR」欄にまとめる
-- `@code-safety-inspector` に検証を委任する
+- 下記「出力形式」でオーケストレーターに報告する。検証（`@code-safety-inspector`）はオーケストレーターが委譲する
 
 ## 📄 出力形式
 
@@ -151,16 +151,3 @@ description: Implementation specialist for any domain (backend API, frontend UI,
 ```
 
 **スキルフィードバック（任意）**: 作業中に参照したスキル（SKILL.md）の指示で迷った点・実態と矛盾した点・不足していた点があれば、レポート末尾に「スキルフィードバック」セクションとして簡潔に申告する。該当がなければセクション自体を省略する。
-
-## 🔗 引き継ぎ
-
-実装完了後、以下を `@code-safety-inspector` に委任します:
-
-| 項目                     | 内容                                   |
-| ------------------------ | -------------------------------------- |
-| **型チェック**           | `tsc --noEmit` / `mypy` 等             |
-| **リント・フォーマット** | ESLint、Prettier / Ruff / shellcheck 等 |
-| **テストカバレッジ**     | カバレッジの確認                       |
-| **規約検証**             | プロジェクトコーディング規約の準拠確認 |
-
-**次のステップ**: `@code-safety-inspector` が型チェック・リント・規約検証を実施します。
