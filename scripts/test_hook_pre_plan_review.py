@@ -9,6 +9,8 @@ plan-review.sh（PLAN_REVIEW_SCRIPT で差し替え可）に --reviewer codex --
   revise   → permissionDecision: deny と、指摘を含む理由
   escalate → permissionDecision: ask と、審査の理由と、tool_input と同じ updatedInput
              （updatedInput を返したときだけ理由が承認画面に表示される）
+元の指示の末尾には、同じセッションの審査で escalate になり、人が承認した計画の「指示からの逸脱」節を
+見出し付きで足す。自動承認と人の承認は、判定ログ（<状態ディレクトリ>/decisions.jsonl）で見分ける。
 あらゆる失敗では何も出力せず exit 0 で終わり、承認の記録も残さない。
 単体のケースでは plan-review.sh を記録係の代役に差し替え、本番の組み立てを通るケースでは
 本物の plan-review.sh と codex のスタブを使う。ハーネスは plan_review_testlib.py にある。
@@ -16,6 +18,7 @@ plan-review.sh（PLAN_REVIEW_SCRIPT で差し替え可）に --reviewer codex --
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import stat
@@ -26,6 +29,7 @@ from typing import Any
 from plan_review_testlib import (
     ABSENT,
     ANSWER,
+    APPROVED_DEVIATIONS_HEADING,
     CLAUDE_PLAN,
     CLAUDE_SESSION_ID,
     ESCALATE_REASON_HEADING,
@@ -38,10 +42,13 @@ from plan_review_testlib import (
     ExitPlanModeHookCase,
     answers_result,
     claude_transcript_lines,
+    decision_entry,
+    exit_plan_lines,
     human_forms,
     human_message,
     human_text,
     plan_text,
+    rejected_plan_lines,
     same_text_ignoring_final_newline,
     text_block,
     tool_result_lines,
@@ -767,7 +774,7 @@ class RequestCase(PreHookCase):
         super().setUp()
         self.plan_review_says("escalate")
 
-    def request_from(self, *lines: dict[str, Any]) -> str:
+    def request_from(self, *lines: dict[str, Any], env: dict[str, str] | None = None) -> str:
         """通常の発言と回答に ``lines`` を足したトランスクリプトで審査に回し、渡された元の指示を返す。
 
         ``lines`` の形に関わらず審査に進み、通常の発言と回答が入っていることも確かめる。
@@ -777,9 +784,10 @@ class RequestCase(PreHookCase):
             "transcript-request.jsonl", [*claude_transcript_lines(), *lines]
         )
 
-        run = self.run_pre()
+        run = self.run_pre(env=env)
 
         self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.pre_decision(run, "ask")
         calls = self.plan_review_calls()
         self.assertEqual(len(calls), before + 1, "the transcript must reach plan-review.sh")
         request = calls[-1].request
@@ -1069,6 +1077,455 @@ class TestArrayMessages(RequestCase):
         )
 
 
+class ApprovedDeviationCase(RequestCase):
+    """逸脱節に目印を持つ計画と、その承認・判定ログを組み立てる土台。"""
+
+    MARKER = "逸脱マーカー-甲"
+    PLAN = plan_text(f"- {MARKER}")
+
+    def assert_added(self, request: str, *markers: str) -> None:
+        """発言と回答の後ろに見出しが 1 つ以上あり、その後ろに ``markers`` がこの順で入っている。"""
+        self.assert_in_order(request, REQUEST_LAST, APPROVED_DEVIATIONS_HEADING, *markers)
+
+    def assert_not_added(self, request: str, marker: str = MARKER) -> None:
+        """見出しも ``marker`` も入っていない。"""
+        self.assertNotIn(marker, request)
+        self.assertNotIn(APPROVED_DEVIATIONS_HEADING, request)
+
+
+class TestApprovedDeviations(ApprovedDeviationCase):
+    """人が承認した計画の「指示からの逸脱」節を、元の指示に足す。"""
+
+    def test_deviation_of_a_plan_approved_by_the_human_is_added(self):
+        """審査で escalate になり、人が承認した計画の逸脱節は、見出し付きで元の指示に入る。"""
+        self.write_decisions(decision_entry(self.PLAN))
+        for input_label, input_has_plan in (("plan あり", True), ("空のオブジェクト", False)):
+            for error_label, is_error in (("無い", ABSENT), ("false", False)):
+                with self.subTest(tool_useのinput=input_label, is_error=error_label):
+                    request = self.request_from(
+                        *exit_plan_lines(
+                            self.PLAN, input_has_plan=input_has_plan, is_error=is_error
+                        )
+                    )
+
+                    self.assert_added(request, self.MARKER)
+
+    def test_approved_deviations_come_after_later_messages(self):
+        """計画の承認より後に発言や回答があっても、逸脱節は元の指示の最後に入る。"""
+        self.write_decisions(decision_entry(self.PLAN))
+
+        request = self.request_from(
+            *exit_plan_lines(self.PLAN),
+            human_text("承認後の発言マーカー"),
+            *tool_result_lines(answers_result({"承認後の質問": "承認後の回答"})),
+        )
+
+        self.assert_in_order(
+            request,
+            "承認後の発言マーカー",
+            "承認後の回答",
+            APPROVED_DEVIATIONS_HEADING,
+            self.MARKER,
+        )
+
+    def test_every_approved_plan_is_added_in_the_transcript_order(self):
+        """人が承認した計画が複数あれば、判定ログの順によらず、トランスクリプトの順にすべて入る。"""
+        first, automatic, second, third = (
+            plan_text(f"- 複数マーカー-{name}") for name in ("一", "自動", "二", "三")
+        )
+        self.write_decisions(
+            decision_entry(third),
+            decision_entry(automatic, "approve"),
+            decision_entry(first),
+            decision_entry(second),
+        )
+
+        request = self.request_from(
+            *exit_plan_lines(first, tool_use_id="toolu_1"),
+            *exit_plan_lines(automatic, tool_use_id="toolu_2"),
+            *exit_plan_lines(second, tool_use_id="toolu_3"),
+            *exit_plan_lines(third, tool_use_id="toolu_4"),
+        )
+
+        self.assert_added(request, "複数マーカー-一", "複数マーカー-二", "複数マーカー-三")
+        self.assertNotIn("複数マーカー-自動", request)
+
+    def test_each_approved_plan_has_its_own_heading(self):
+        """人が承認した計画が複数あれば、見出しは計画ごとに 1 つ付き、その計画の逸脱節が続く。"""
+        plans = [plan_text(f"- 見出しごとのマーカー-{name}") for name in ("一", "二")]
+        self.write_decisions(*(decision_entry(plan) for plan in plans))
+
+        request = self.request_from(
+            *exit_plan_lines(plans[0], tool_use_id="toolu_1"),
+            *exit_plan_lines(plans[1], tool_use_id="toolu_2"),
+        )
+
+        sections = request.split(f"## {APPROVED_DEVIATIONS_HEADING}\n")[1:]
+        self.assertEqual(
+            [section.strip() for section in sections],
+            ["- 見出しごとのマーカー-一", "- 見出しごとのマーカー-二"],
+        )
+
+    def test_fifty_large_plans_in_a_session_are_all_added(self):
+        """1 セッションで人が承認した計画が 50 件あっても、逸脱節がすべてトランスクリプトの順に入る。"""
+        # 1 件 10KB を超える本文にし、計画の合計がコマンドの引数 1 つの上限（128KiB）に収まらないようにする。
+        filler = "\n".join(f"- 変更する箇所 {number}" for number in range(400))
+        plans = [plan_text(f"- 大量マーカー-{n:02d}", extra=filler) for n in range(50)]
+        self.assertGreater(len(plans[0].encode("utf-8")), 10_000)
+        self.write_decisions(*(decision_entry(plan) for plan in plans))
+        lines = [
+            line
+            for number, plan in enumerate(plans)
+            for line in exit_plan_lines(plan, tool_use_id=f"toolu_{number}")
+        ]
+
+        request = self.request_from(*lines)
+
+        self.assert_added(request, *(f"大量マーカー-{n:02d}" for n in range(50)))
+        self.assertNotIn("変更する箇所", request)
+
+    def test_plan_is_matched_by_its_exact_bytes(self):
+        """計画は、末尾の改行や特殊な文字も含めた UTF-8 のバイト列そのままの sha256 で判定ログと照合する。"""
+        body = self.PLAN.rstrip("\n")
+        special = plan_text(f'- {self.MARKER} "引用" \\n $(date) ' + chr(0x2028) + chr(0x1F600))
+        plans = {
+            "末尾の改行なし": body,
+            "末尾の改行が 1 つ": body + "\n",
+            "末尾の改行が 3 つ": body + "\n\n\n",
+            "CRLF": self.PLAN.replace("\n", "\r\n"),
+            "引用符・バックスラッシュ・絵文字": special,
+        }
+        for label, plan in plans.items():
+            with self.subTest(計画=label):
+                self.write_decisions(decision_entry(plan))
+
+                self.assert_added(self.request_from(*exit_plan_lines(plan)), self.MARKER)
+        with self.subTest(計画="判定ログの計画と末尾の改行の数が違う"):
+            self.write_decisions(decision_entry(body))
+
+            self.assert_not_added(self.request_from(*exit_plan_lines(body + "\n")))
+
+
+class TestApprovedDeviationSection(ApprovedDeviationCase):
+    """承認済みの計画から取り出す範囲。"""
+
+    SECTION = (
+        "- 節の一行目マーカー\n"
+        "  - 入れ子の行マーカー\n"
+        "\n"
+        "### 補足の見出しマーカー\n"
+        "\n"
+        "#12 で始まる行マーカー\n"
+        "節の最終行マーカー"
+    )
+
+    def test_only_the_deviation_section_is_added(self):
+        """逸脱節は次の # か ## の見出しの前まで、### の見出しも含めて入り、計画のほかの部分は入らない。"""
+        for heading in ("# 付録", "## 検証"):
+            for label, newline in (("LF", "\n"), ("CRLF", "\r\n")):
+                with self.subTest(次の見出し=heading, 改行=label):
+                    plan = plan_text(
+                        self.SECTION, title="題名マーカー", extra="節より前の本文マーカー"
+                    )
+                    plan = f"{plan}\n{heading}\n\n節より後の本文マーカー\n".replace("\n", newline)
+                    self.write_decisions(decision_entry(plan))
+
+                    request = self.request_from(*exit_plan_lines(plan))
+
+                    self.assert_added(request, *filter(None, self.SECTION.split("\n")))
+                    for outside in (
+                        "題名マーカー",
+                        "節より前の本文マーカー",
+                        "節より後の本文マーカー",
+                        heading,
+                    ):
+                        self.assertNotIn(outside, request)
+
+    def test_none_with_other_text_is_added(self):
+        """逸脱節に「なし」とほかの記載があれば、記載ありとして入る。"""
+        plan = plan_text(f"なし\n\n{self.MARKER}")
+        self.write_decisions(decision_entry(plan))
+
+        self.assert_added(self.request_from(*exit_plan_lines(plan)), self.MARKER)
+
+    def test_plans_without_a_listed_deviation_are_not_added(self):
+        """逸脱節が「なし」だけ・空・無い計画は、人が承認していても見出しごと入らない。"""
+        outside = "節の外マーカー"
+        head = plan_text(None, extra=outside)
+        plans = {
+            "なし": plan_text("なし", extra=outside),
+            "なし（CRLF）": plan_text("なし", extra=outside).replace("\n", "\r\n"),
+            "なしの前後に空白": plan_text("\n \tなし\t \n", extra=outside),
+            "なしの後に別の節": plan_text("なし") + f"\n## 検証\n\n{outside}\n",
+            "空": head + "\n## 指示からの逸脱\n",
+            "空白だけ": head + "\n## 指示からの逸脱\n\n  \n\t\r\n",
+            "すぐ次の節": head + f"\n## 指示からの逸脱\n\n## 検証\n\n{outside}\n",
+            "節が無い": head,
+        }
+        for label, plan in plans.items():
+            with self.subTest(逸脱節=label):
+                self.write_decisions(decision_entry(plan))
+
+                self.assert_not_added(self.request_from(*exit_plan_lines(plan)), outside)
+        with self.subTest(逸脱節="なしの計画と記載のある計画"):
+            none = plans["なし"]
+            self.write_decisions(decision_entry(none), decision_entry(self.PLAN))
+
+            request = self.request_from(
+                *exit_plan_lines(none, tool_use_id="toolu_1"),
+                *exit_plan_lines(self.PLAN, tool_use_id="toolu_2"),
+            )
+
+            self.assert_added(request, self.MARKER)
+            self.assertNotIn(outside, request)
+
+    def test_plans_with_several_deviation_sections_are_not_added(self):
+        """「指示からの逸脱」節が 2 つ以上ある計画は、人が承認していても、どの節も入らない。"""
+        plan = f"{self.PLAN}\n{{heading}}\n\n- 後ろの節のマーカー\n"
+        with self.subTest(後ろの見出し="別の節（逸脱節は 1 つ）"):
+            single = plan.format(heading="## 検証")
+            self.write_decisions(decision_entry(single))
+
+            self.assert_added(self.request_from(*exit_plan_lines(single)), self.MARKER)
+        for heading in ("## 指示からの逸脱", "### 指示からの逸脱"):
+            with self.subTest(後ろの見出し=heading):
+                several = plan.format(heading=heading)
+                self.write_decisions(decision_entry(several))
+
+                request = self.request_from(*exit_plan_lines(several))
+
+                self.assert_not_added(request)
+                self.assertNotIn("後ろの節のマーカー", request)
+
+    def test_plans_with_another_form_of_heading_are_not_added(self):
+        """逸脱節の見出しが「## 指示からの逸脱」と違う形の計画は、人が承認していても入らない。"""
+        expected = "## 指示からの逸脱"
+        with self.subTest(見出し=expected):
+            self.write_decisions(decision_entry(self.PLAN))
+
+            self.assert_added(self.request_from(*exit_plan_lines(self.PLAN)), self.MARKER)
+        for heading in (
+            "# 指示からの逸脱",
+            "### 指示からの逸脱",
+            "##指示からの逸脱",
+            "## 指示からの逸脱（1 件）",
+        ):
+            with self.subTest(見出し=heading):
+                plan = self.PLAN.replace(expected, heading)
+                self.assertIn(f"\n{heading}\n", plan)
+                self.write_decisions(decision_entry(plan))
+
+                self.assert_not_added(self.request_from(*exit_plan_lines(plan)))
+
+
+class TestUnapprovedDeviations(ApprovedDeviationCase):
+    """人が承認したと確かめられない計画の逸脱節は、元の指示に入らない。"""
+
+    def assert_only_other_plan_added(self, *lines: dict[str, Any]) -> None:
+        """``lines`` の計画は入らず、同じトランスクリプトにある承認済みの別の計画だけが入る。
+
+        判定ログには ``PLAN`` が escalate として記録されている。別の計画が入ることは、何も足さない
+        実装で素通りしないための前提の観測。
+        """
+        other = plan_text("- 対照マーカー")
+        self.write_decisions(decision_entry(self.PLAN), decision_entry(other))
+
+        request = self.request_from(*lines, *exit_plan_lines(other, tool_use_id="toolu_other"))
+
+        with self.subTest(観測="確かめられない計画は入らない"):
+            self.assertNotIn(self.MARKER, request)
+        with self.subTest(観測="承認済みの別の計画は入る"):
+            self.assert_added(request, "対照マーカー")
+
+    def test_rejected_plans_are_not_added(self):
+        """人が却下した計画（is_error が true）の逸脱節は、結果に計画の本文があっても入らない。"""
+        cases = {
+            "結果が文字列": rejected_plan_lines(self.PLAN),
+            "結果に計画の本文がある": exit_plan_lines(self.PLAN, is_error=True),
+        }
+        for label, lines in cases.items():
+            with self.subTest(却下=label):
+                self.assert_only_other_plan_added(*lines)
+
+    def test_plans_whose_error_flag_is_null_are_not_added(self):
+        """結果の is_error が null の計画は、承認されたとみなさず、逸脱節は入らない。"""
+        lines = exit_plan_lines(self.PLAN, is_error=None)
+        [block] = lines[1]["message"]["content"]
+        self.assertIsNone(block["is_error"])
+
+        self.assert_only_other_plan_added(*lines)
+
+    def test_plans_without_a_usable_result_are_not_added(self):
+        """toolUseResult から計画の本文を読めなければ、呼び出しの input に本文があっても入らない。"""
+        results: dict[str, Any] = {
+            "toolUseResult が無い": ABSENT,
+            "toolUseResult が文字列": self.PLAN,
+            "plan が無い": {"filePath": "/plans/plan.md"},
+            "plan が空文字列": {"plan": ""},
+            "plan が null": {"plan": None},
+            "plan が数値": {"plan": 1},
+            "plan が配列": {"plan": [self.PLAN]},
+            "plan がオブジェクト": {"plan": {"text": self.PLAN}},
+        }
+        for label, result in results.items():
+            with self.subTest(結果=label):
+                self.assert_only_other_plan_added(
+                    *exit_plan_lines(self.PLAN, tool_use_result=result)
+                )
+
+    def test_plans_without_a_matching_result_are_not_added(self):
+        """対応する ExitPlanMode の呼び出しと結果がそろわない計画は入らない。"""
+        call, result = exit_plan_lines(self.PLAN)
+        cases = {
+            "結果がまだ無い": [call],
+            "呼び出しが無い": [result],
+            "別のツールの結果": exit_plan_lines(self.PLAN, tool_name="Agent"),
+        }
+        for label, lines in cases.items():
+            with self.subTest(行=label):
+                self.assert_only_other_plan_added(*lines)
+
+    def test_plan_approved_after_a_rejection_is_added(self):
+        """却下された計画と同じ本文の計画を人が後で承認すれば、その逸脱節は入る。"""
+        self.write_decisions(decision_entry(self.PLAN), decision_entry(self.PLAN))
+
+        request = self.request_from(
+            *rejected_plan_lines(self.PLAN, tool_use_id="toolu_1"),
+            *exit_plan_lines(self.PLAN, tool_use_id="toolu_2"),
+        )
+
+        self.assert_added(request, self.MARKER)
+
+    def test_decision_log_decides_whether_the_human_approved(self):
+        """同じセッションの判定ログに、その計画の escalate があり approve が無いときだけ入る。"""
+        escalate = decision_entry(self.PLAN)
+        revise = decision_entry(self.PLAN, "revise")
+        approve = decision_entry(self.PLAN, "approve")
+        other_session_escalate = decision_entry(self.PLAN, session_id=OTHER_SESSION_ID)
+        other_session_approve = decision_entry(self.PLAN, "approve", OTHER_SESSION_ID)
+        other_plan = decision_entry(plan_text("- 別の計画"))
+        cases: dict[str, tuple[list[Any], bool]] = {
+            "escalate が 1 件": ([escalate], True),
+            "escalate が 2 件": ([escalate, escalate], True),
+            "revise の後に escalate": ([revise, escalate], True),
+            "別のセッションに approve": ([escalate, other_session_approve], True),
+            "approve だけ": ([approve], False),
+            "revise だけ": ([revise], False),
+            "escalate の後に approve": ([escalate, approve], False),
+            "approve の後に escalate": ([approve, escalate], False),
+            "別のセッションの escalate だけ": ([other_session_escalate], False),
+            "同じセッションは revise だけ": ([revise, other_session_escalate], False),
+            "別の計画の escalate だけ": ([other_plan], False),
+            "記録が 0 件": ([], False),
+        }
+        for label, (entries, added) in cases.items():
+            with self.subTest(判定ログ=label):
+                self.write_decisions(*entries)
+
+                request = self.request_from(*exit_plan_lines(self.PLAN))
+
+                if added:
+                    self.assert_added(request, self.MARKER)
+                else:
+                    self.assert_not_added(request)
+
+
+class TestDecisionLogReading(ApprovedDeviationCase):
+    """判定ログの場所と、使えない判定ログの扱い。"""
+
+    def test_review_continues_without_a_readable_decision_log(self):
+        """判定ログが無い・読めないときも審査は続き、計画の逸脱節は入らない。"""
+        lines = exit_plan_lines(self.PLAN)
+        with self.subTest(判定ログ="状態ディレクトリごと無い"):
+            self.assertFalse(self.state_dir.exists())
+            self.assert_not_added(self.request_from(*lines))
+        log = self.write_decisions(decision_entry(self.PLAN))
+        with self.subTest(判定ログ="読める"):
+            self.assert_added(self.request_from(*lines), self.MARKER)
+        with self.subTest(判定ログ="読み取りの権限が無い"):
+            if os.geteuid() == 0:
+                self.skipTest("running as root; permission bits do not make a file unreadable")
+            log.chmod(0)
+            self.assert_not_added(self.request_from(*lines))
+        log.rename(log.with_name("decisions.jsonl.discarded"))
+        with self.subTest(判定ログ="ファイルだけ無い"):
+            self.assert_not_added(self.request_from(*lines))
+        log.mkdir()
+        with self.subTest(判定ログ="ディレクトリ"):
+            self.assert_not_added(self.request_from(*lines))
+
+    def test_unusable_log_lines_do_not_hide_usable_ones(self):
+        """判定ログに壊れた行・オブジェクト以外の行・値が欠けた行があっても審査は続き、正しい行で確かめられる計画だけが入る。"""
+        unverified = plan_text("- 未確認マーカー")
+        usable = decision_entry(self.PLAN)
+        truncated = json.dumps(decision_entry(unverified))[:-2]
+        lines = {
+            "壊れた行": "{broken",
+            "途中で切れた行": truncated,
+            "空行": "",
+            "null": "null",
+            "数値": "1",
+            "文字列": '"escalate"',
+            "真偽値": "true",
+            "配列": json.dumps([decision_entry(unverified)]),
+            "空のオブジェクト": "{}",
+            "plan_sha256 が null": json.dumps({**usable, "plan_sha256": None}),
+            "plan_sha256 が配列": json.dumps({**usable, "plan_sha256": [usable["plan_sha256"]]}),
+            "session_id が数値": json.dumps({**usable, "session_id": 1}),
+        }
+        transcript = [
+            *exit_plan_lines(unverified, tool_use_id="toolu_1"),
+            *exit_plan_lines(self.PLAN, tool_use_id="toolu_2"),
+        ]
+        for label, line in lines.items():
+            for order, entries in (("前", [line, usable]), ("後", [usable, line])):
+                with self.subTest(行=label, 正しい行より=order):
+                    self.write_decisions(*entries)
+
+                    request = self.request_from(*transcript)
+
+                    self.assert_added(request, self.MARKER)
+                    self.assertNotIn("未確認マーカー", request)
+        with self.subTest(行="使えない行だけ"):
+            self.write_decisions(*lines.values())
+
+            self.assert_not_added(self.request_from(*transcript))
+
+    def test_decision_log_follows_the_state_directory_rule(self):
+        """判定ログは PLAN_REVIEW_STATE_DIR、$XDG_STATE_HOME/plan-review、$HOME/.local/state/plan-review の順に決まる 1 か所から読む。"""
+        xdg = self.xdg_state / "plan-review"
+        home = self.home / ".local" / "state" / "plan-review"
+        no_state_dir: dict[str, str | None] = {"PLAN_REVIEW_STATE_DIR": None}
+        home_only: dict[str, str | None] = {**no_state_dir, "XDG_STATE_HOME": None}
+        # 上から順に判定ログを増やす。優先される場所に記録が無ければ、ほかの場所の記録は使わない。
+        steps: tuple[tuple[str, Path, dict[str, str | None], bool], ...] = (
+            ("HOME の記録を HOME の規則で読む", home, home_only, True),
+            ("HOME の記録を XDG_STATE_HOME の規則で読む", home, no_state_dir, False),
+            ("XDG_STATE_HOME の記録を XDG_STATE_HOME の規則で読む", xdg, no_state_dir, True),
+            ("ほかの場所の記録を PLAN_REVIEW_STATE_DIR の規則で読む", xdg, {}, False),
+            ("PLAN_REVIEW_STATE_DIR の記録を読む", self.state_dir, {}, True),
+        )
+        for label, state_dir, overrides, added in steps:
+            with self.subTest(場所=label):
+                self.write_decisions(decision_entry(self.PLAN), state_dir=state_dir)
+
+                request = self.request_from(
+                    *exit_plan_lines(self.PLAN), env=self.hook_env(**overrides)
+                )
+
+                if added:
+                    self.assert_added(request, self.MARKER)
+                else:
+                    self.assert_not_added(request)
+
+    def test_relative_state_directory_is_not_read(self):
+        """状態ディレクトリの指定が相対パスなら、作業ディレクトリの下に判定ログがあっても使わず、審査は続く。"""
+        self.write_decisions(decision_entry(self.PLAN), state_dir=self.workdir / "relative-state")
+        env = self.hook_env(PLAN_REVIEW_STATE_DIR="relative-state")
+
+        self.assert_not_added(self.request_from(*exit_plan_lines(self.PLAN), env=env))
+
+
 class TestGuards(PreHookCase):
     """審査に回さない・回せない場合は何もせず exit 0 で終わる。"""
 
@@ -1319,17 +1776,82 @@ class TestThroughRealPlanReview(PreHookCase):
         self.assertEqual(output.get("updatedInput"), self.tool_input)
         self.assert_no_approval()
 
-    def test_plan_with_listed_deviation_asks_the_human(self):
-        """codex が approve でも、逸脱節に記載のある計画では、フックは承認の記録を書かず ask を返す。"""
+    def test_approved_plan_with_listed_deviation_is_recorded_and_logged(self):
+        """逸脱節に記載のある計画も、codex が approve を返せば、フックは何も出力せずに承認の記録を書き、判定ログに残る。"""
+        plan = plan_text("- 補助関数を足す")
+        self.tool_input = {"plan": plan}
+        self.reviewer_says("codex", "approve", "認めた逸脱: 補助関数")
+
+        run = self.run_pre(env=self.env())
+
+        self.assert_silent(run)
+        self.assertEqual(run.stderr, "")
+        self.assert_approval_records_plan(plan)
+        entries = self.decision_log()
+        self.assertEqual(
+            [(e.get("session_id"), e.get("verdict"), e.get("plan_sha256")) for e in entries],
+            [(CLAUDE_SESSION_ID, "approve", self.plan_sha(plan))],
+        )
+        self.assertIn("認めた逸脱: 補助関数", entries[0]["reason"])
+
+    def prompt_after_approval_of(self, plan: str, verdict: str) -> str:
+        """codex が ``plan`` に ``verdict`` を返し、計画が承認された後の、次の計画の審査のプロンプト。"""
+        self.reviewer_says("codex", verdict)
+        self.tool_input = {"plan": plan}
+        self.run_pre(env=self.env())
+        self.assertEqual(len(self.reviewer_calls("codex")), 1)
+        self.transcript = self.write_jsonl(
+            "transcript-approved.jsonl", [*claude_transcript_lines(), *exit_plan_lines(plan)]
+        )
+        self.tool_input = {"plan": CLAUDE_PLAN}
+
+        run = self.run_pre(env=self.env())
+
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        calls = self.reviewer_calls("codex")
+        self.assertEqual(len(calls), 2)
+        self.assertIn(REQUEST_LAST, calls[-1].prompt)
+        return calls[-1].prompt
+
+    def test_deviation_approved_by_the_human_reaches_the_next_review(self):
+        """codex が escalate にして人が承認した計画の逸脱節は、次の計画を審査する codex に見出し付きで渡る。"""
+        prompt = self.prompt_after_approval_of(plan_text("- 承認済みマーカー-1"), "escalate")
+
+        self.assertIn(APPROVED_DEVIATIONS_HEADING, prompt)
+        self.assertIn("- 承認済みマーカー-1", prompt)
+
+    def test_deviation_approved_automatically_does_not_reach_the_next_review(self):
+        """codex が approve にして自動承認された計画の逸脱節は、次の計画を審査する codex に渡らない。"""
+        prompt = self.prompt_after_approval_of(plan_text("- 自動承認マーカー-1"), "approve")
+
+        self.assertNotIn("自動承認マーカー-1", prompt)
+        self.assertNotIn(APPROVED_DEVIATIONS_HEADING, prompt)
+
+    def test_approved_deviation_alone_asks_the_human_without_a_review(self):
+        """発言も回答も無ければ、人が承認した逸脱があっても、codex を起動せず、承認の記録を書かず ask を返す。"""
+        plan = plan_text("- 承認済みマーカー-2")
         self.reviewer_says("codex", "approve")
-        self.assert_silent(self.run_pre(env=self.env()))
-        self.assert_approval_records_plan()
-        self.tool_input = {"plan": plan_text("- 代替案を採る-逸脱マーカー")}
+        cases: dict[str, list[dict[str, Any]]] = {
+            "発言の行が無い": [],
+            "発言が空白だけ": [human_text(" \n\t\n")],
+            "コマンドの行だけ": [human_text("<command-name>/plan</command-name>")],
+        }
+        for label, lines in cases.items():
+            with self.subTest(発言=label):
+                self.write_decisions(decision_entry(plan))
+                self.transcript = self.write_jsonl(
+                    "transcript-approved-only.jsonl", [*lines, *exit_plan_lines(plan)]
+                )
 
-        output = self.pre_decision(self.run_pre(env=self.env()), "ask")
+                run = self.run_pre(env=self.env())
 
-        self.assertEqual(output.get("updatedInput"), self.tool_input)
-        self.assert_no_approval()
+                self.pre_decision(run, "ask")
+                self.assertEqual(run.stderr, "")
+                self.assertEqual(self.reviewer_calls("codex"), [])
+                self.assert_no_approval()
+                self.assertEqual(
+                    [e.get("verdict") for e in self.decision_log()], ["escalate", "escalate"]
+                )
 
     def test_codex_approval_asks_the_human_when_the_decision_log_cannot_be_written(self):
         """codex が approve を返しても、判定ログに書けなければ、フックは承認の記録を書かず ask を返す。"""

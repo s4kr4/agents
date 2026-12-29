@@ -3,8 +3,9 @@
 
 判定は stdout の 1 行の JSON {"verdict", "reason"} で返り、終了コードは常に 0。
 自動承認につながる approve は「審査役の CLI が成功し、出力がスキーマに合い、判定が
-approve で、計画の「指示からの逸脱」節が「なし」だけ」のときに限る。それ以外は
-revise か escalate になる。審査役は PATH 先頭のスタブで差し替え、本物は起動しない。
+approve で、計画に「指示からの逸脱」節がちょうど 1 つあり、本文が空でない」ときに限る。
+それ以外は revise か escalate になる。逸脱の軽重は審査役が判断し、節に記載があること
+自体は判定を変えない。審査役は PATH 先頭のスタブで差し替え、本物は起動しない。
 ハーネスは plan_review_testlib.py にある。
 """
 
@@ -476,20 +477,25 @@ class TestApprovalCondition(PlanReviewHarness):
         self.assertEqual(self.verdict_of(self.run_plan_review(plan)), "approve")
 
     def test_approval_does_not_depend_on_locale(self):
-        """ロケールが何であっても、approve と逸脱ありの escalate の判定は変わらない。"""
-        listed = plan_text("- テストの追加を省く")
-        for label, extra in LOCALE_VARIANTS:
-            with self.subTest(ロケール=label):
-                if not locale_is_usable(extra):
-                    self.skipTest(f"locale is not usable here: {label}")
-                self.reviewer_says("codex", "approve")
-                env = self.base_env(**extra)
+        """ロケールが何であっても、逸脱節の状態ごとの判定は変わらない。"""
+        self.reviewer_says("codex", "approve")
+        plans = {
+            "なし": (VALID_PLAN, "approve"),
+            "記載あり": (plan_text("- 補助関数の追加"), "approve"),
+            "節が無い": (plan_text(None), "revise"),
+            "節が 2 つ": (VALID_PLAN + "\n## 指示からの逸脱\n\nなし\n", "escalate"),
+        }
+        for locale, extra in LOCALE_VARIANTS:
+            for section, (plan, expected) in plans.items():
+                with self.subTest(ロケール=locale, 逸脱節=section):
+                    if not locale_is_usable(extra):
+                        self.skipTest(f"locale is not usable here: {locale}")
 
-                approved = self.run_plan_review(VALID_PLAN, env=env, session=label + "-a")
-                deviated = self.run_plan_review(listed, env=env, session=label + "-b")
+                    run = self.run_plan_review(
+                        plan, env=self.base_env(**extra), session=f"{locale}-{section}"
+                    )
 
-                self.assertEqual(self.verdict_of(approved), "approve")
-                self.assertEqual(self.verdict_of(deviated), "escalate")
+                    self.assertEqual(self.verdict_of(run), expected)
 
     def test_revises_when_deviation_section_is_missing(self):
         """逸脱節が無い計画は、審査役が approve でも revise になり、理由に節の欠落が書かれる。"""
@@ -503,32 +509,36 @@ class TestApprovalCondition(PlanReviewHarness):
         self.assertEqual(decision["verdict"], "revise")
         self.assertIn("指示からの逸脱", decision["reason"])
 
-    def test_escalates_when_deviation_section_lists_something_regardless_of_reviewer(self):
-        """逸脱節に「なし」以外が書かれていれば、審査役の判定に関わらず escalate になる。"""
+    def test_listed_deviation_follows_the_reviewer_verdict(self):
+        """逸脱節に記載があれば、審査役の判定がそのまま最終の判定になり、審査役の理由も入る（両方の審査役）。"""
         plan = plan_text("- 自動承認後のモードを auto に固定する")
-        self.assert_control_approves()
-        for reviewer_verdict in ("approve", "revise", "escalate"):
-            with self.subTest(審査役の判定=reviewer_verdict):
-                self.reviewer_says("codex", reviewer_verdict)
+        for reviewer in REVIEWER_NAMES:
+            for verdict in ("approve", "revise", "escalate"):
+                with self.subTest(審査役=reviewer, 審査役の判定=verdict):
+                    self.reviewer_says(reviewer, verdict, "軽い逸脱かどうか-理由マーカー")
 
-                run = self.run_plan_review(plan, session="s-" + reviewer_verdict)
+                    run = self.run_plan_review(
+                        plan, reviewer=reviewer, session=f"{reviewer}-{verdict}"
+                    )
 
-                self.assertEqual(self.verdict_of(run), "escalate")
+                    decision = self.decision_of(run)
+                    self.assertEqual(decision["verdict"], verdict)
+                    self.assertIn("軽い逸脱かどうか-理由マーカー", decision["reason"])
 
-    def test_escalates_when_none_is_accompanied_by_other_text(self):
-        """逸脱節が「なし」で始まっても、ほかの記載を伴えば approve にならず escalate になる。"""
+    def test_approves_when_none_is_accompanied_by_other_text(self):
+        """逸脱節が「なし」とほかの記載を伴うときも、記載ありと同じく、審査役が approve なら approve になる。"""
         bodies = {
             "なしの後に箇条書き": "なし\n- ただし依頼に無いログを追加する",
             "なしの後に段落": "なし\n\n実は範囲を広げる。",
             "なしに続く但し書き": "なし（ただし範囲を広げる）",
             "なしではない": "なしではない",
         }
-        self.assert_control_approves()
+        self.reviewer_says("codex", "approve")
         for label, body in bodies.items():
             with self.subTest(本文=label):
                 run = self.run_plan_review(plan_text(body), session=label)
 
-                self.assertEqual(self.verdict_of(run), "escalate")
+                self.assertEqual(self.verdict_of(run), "approve")
 
     def test_does_not_approve_when_a_second_deviation_section_lists_something(self):
         """逸脱節が 2 つあり片方に記載があれば approve にならない。"""
@@ -784,6 +794,14 @@ class TestRevisionLimit(PlanReviewHarness):
         ]
 
         self.assertEqual(verdicts, ["revise", "revise", "escalate", "escalate"])
+
+    def test_limit_also_applies_to_plans_with_listed_deviation(self):
+        """逸脱節に記載のある計画も、差し戻しは同じセッションで 2 回までで、3 回目は escalate になる。"""
+        plan = plan_text("- 補助関数を足す")
+
+        verdicts = [self.verdict_of(self.run_plan_review(plan, session="same")) for _ in range(3)]
+
+        self.assertEqual(verdicts, ["revise", "revise", "escalate"])
 
     def test_revise_count_is_kept_per_session(self):
         """差し戻しの回数はセッションごとに数え、別のセッションの回数に影響されない。"""
@@ -1285,24 +1303,22 @@ class TestDeviationSectionParsing(PlanReviewHarness):
                 self.assertIn("指示からの逸脱", decision["reason"])
 
     def test_section_ends_at_level_one_or_two_heading_only(self):
-        """節は次の # か ## の見出しで終わり、### 以下の見出しは本文として「なし」以外の記載になる。"""
-        base = plan_text("なし")
-        with self.subTest(区切り="# と ## で終わる"):
-            self.assert_verdicts(
-                {
-                    "# の見出しが続く": base + "\n# 付録\n\n- 補足\n",
-                    "## の見出しが続く": base + "\n## 検証\n\n- 目視\n",
-                },
-                "approve",
-            )
-        with self.subTest(区切り="### 以下は本文"):
-            self.assert_verdicts(
-                {
-                    "### 補足": base + "\n### 補足\n",
-                    "#### 詳細": base + "\n#### 詳細\n\n- 範囲を広げる\n",
-                },
-                "escalate",
-            )
+        """節は次の # か ## の見出しで終わり、### 以下の見出しは本文の記載として数える。"""
+        heading_only = plan_text(None) + "\n## 指示からの逸脱\n"
+        self.assert_verdicts(
+            {
+                "# の見出しの後にだけ文がある": heading_only + "\n# 付録\n\n- 補足\n",
+                "## の見出しの後にだけ文がある": heading_only + "\n## 検証\n\n- 目視\n",
+            },
+            "revise",
+        )
+        self.assert_verdicts(
+            {
+                "### の見出しから始まる": heading_only + "\n### 補足\n\n- 範囲を広げる\n",
+                "#### の見出しから始まる": heading_only + "\n#### 詳細\n\n- 範囲を広げる\n",
+            },
+            "approve",
+        )
 
     def test_surrounding_whitespace_and_carriage_returns_are_ignored(self):
         """本文の各行の前後の空白・タブ・CR は除いて比べ、CRLF の計画も approve になる。"""
@@ -1337,6 +1353,8 @@ class TestVerdictPrecedence(PlanReviewHarness):
 
     LISTED = plan_text("- 依頼に無い機能を足す")
     MISSING = plan_text(None)
+    EMPTY = MISSING + "\n## 指示からの逸脱\n"
+    DUPLICATED = LISTED + "\n## 指示からの逸脱\n\n- 別の機能も足す\n"
 
     def reviewer_outcome(self, outcome: str) -> None:
         if outcome == "失敗":
@@ -1346,13 +1364,22 @@ class TestVerdictPrecedence(PlanReviewHarness):
             self.reviewer_says("codex", outcome, "審査役マーカー")
 
     def test_final_verdict_follows_the_precedence(self):
-        """審査役の失敗・逸脱の記載・審査役の escalate は escalate、残る逸脱節の欠落と審査役の revise は revise になる。"""
+        """審査役の失敗・複数の逸脱節・審査役の escalate は escalate、残る逸脱節の欠落と審査役の revise は revise、それ以外は approve になる。"""
         # (審査役の結果, 計画, 最終の判定, 理由に審査役の指摘が入るか)
         cases = {
             "審査役の失敗 × 逸脱なし": ("失敗", VALID_PLAN, "escalate", False),
             "審査役の失敗 × 逸脱の記載": ("失敗", self.LISTED, "escalate", False),
             "審査役の失敗 × 逸脱節なし": ("失敗", self.MISSING, "escalate", False),
-            "審査役の revise × 逸脱の記載": ("revise", self.LISTED, "escalate", True),
+            "審査役の失敗 × 複数の逸脱節": ("失敗", self.DUPLICATED, "escalate", False),
+            "審査役の approve × 複数の逸脱節": ("approve", self.DUPLICATED, "escalate", True),
+            "審査役の revise × 複数の逸脱節": ("revise", self.DUPLICATED, "escalate", True),
+            "審査役の escalate × 複数の逸脱節": ("escalate", self.DUPLICATED, "escalate", True),
+            "審査役の approve × 逸脱の記載": ("approve", self.LISTED, "approve", True),
+            "審査役の revise × 逸脱の記載": ("revise", self.LISTED, "revise", True),
+            "審査役の escalate × 逸脱の記載": ("escalate", self.LISTED, "escalate", True),
+            "審査役の approve × 本文が空": ("approve", self.EMPTY, "revise", False),
+            "審査役の revise × 本文が空": ("revise", self.EMPTY, "revise", True),
+            "審査役の escalate × 本文が空": ("escalate", self.EMPTY, "escalate", True),
             "審査役の escalate × 逸脱節なし": ("escalate", self.MISSING, "escalate", True),
             "審査役の revise × 逸脱節なし": ("revise", self.MISSING, "revise", True),
             "審査役の approve × 逸脱節なし": ("approve", self.MISSING, "revise", False),
@@ -1489,6 +1516,25 @@ class TestDecisionLogFailures(PlanReviewHarness):
 
                 self.assertEqual(decision["verdict"], "escalate")
                 self.assertEqual(len(self.reviewer_calls("codex")), before + 1)
+
+    def test_listed_deviation_is_approved_only_when_the_decision_log_can_be_written(self):
+        """逸脱節に記載のある計画の approve は、判定ログに書ければそのまま残り、書けなければ escalate になる。"""
+        plan = plan_text("- 補助関数を足す")
+        blocked = self.root / "state-log-is-dir"
+        (blocked / "decisions.jsonl").mkdir(parents=True)
+        self.reviewer_says("codex", "approve")
+        with self.subTest(判定ログ="書ける"):
+            run = self.run_plan_review(plan)
+
+            self.assertEqual(self.verdict_of(run), "approve")
+            self.assertEqual(
+                [(e.get("verdict"), e.get("plan_sha256")) for e in self.decision_log()],
+                [("approve", sha256_hex(plan.encode("utf-8")))],
+            )
+        with self.subTest(判定ログ="書けない"):
+            run = self.run_plan_review(plan, env=self.base_env(PLAN_REVIEW_STATE_DIR=str(blocked)))
+
+            self.assertEqual(self.verdict_of(run), "escalate")
 
     def test_invalid_arguments_are_logged_with_null_plan_hash(self):
         """引数が不正でも状態ディレクトリが使えれば、判定ログに escalate の行が 1 行増え、plan_sha256 は null になる。"""

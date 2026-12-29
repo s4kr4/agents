@@ -13,8 +13,13 @@
 # UTF-8 バイト列）の sha256 の 1 行を書く。状態ディレクトリは plan-review.sh と同じ規則で決まる。
 # 審査の前に、そのセッションの記録を必ず消す。古い承認が、別の判定になった計画に使われないようにするため。
 #
+# 承認済みの逸脱: 同じセッションで人が承認した計画の「指示からの逸脱」節を、元の指示の末尾に足す。
+# 一度承認された逸脱が、次の計画でまた人の判断に回されないようにするため。自動承認と人の承認は、
+# plan-review.sh の判定ログ（<状態ディレクトリ>/decisions.jsonl）で見分ける。
+#
 # 契約: 承認の記録を書くのは plan-review.sh が exit 0 で approve を返したときだけ。payload・トランスクリプト・
 # 審査の結果のどれかが使えないときは、何も出力せず exit 0 で終える（人の承認画面に至る）。
+# 承認済みの逸脱を取り出せないときは、足さずに審査を続ける。
 # そのため `set -e` は使わず、失敗経路を明示的に処理する。stderr には何も出さない。
 #
 # 環境変数:
@@ -170,6 +175,76 @@ jq -nRr '
         else empty end]
   | join("\n\n")
 ' <"$transcript_path" >"$request_file" || exit 0
+
+# --- 承認済みの逸脱 -----------------------------------------------------------
+# 人が承認した計画の「指示からの逸脱」節を、トランスクリプトの順に、計画ごとの見出しを付けて標準出力に書く。
+# トランスクリプトだけでは自動承認と人の承認を区別できないため、同じセッションの判定ログに escalate があり
+# approve が無い計画だけを、人が承認したものとみなす。確かめられないときは失敗を返す。
+approved_deviations() {
+  local decisions="$state_dir/decisions.jsonl" plans="$tmp_dir/approved-plans.jsonl" plan_json digest
+  [ -n "$state_dir" ] || return 1
+  { [ -f "$decisions" ] && [ -r "$decisions" ]; } || return 1
+
+  # 承認された計画の本文は toolUseResult.plan から取る。却下では is_error が true になる。
+  # 計画は 1 行 1 件の JSON 文字列とし、改行を含む本文を次のループで 1 件ずつ読めるようにする。
+  # 本文は大きく件数も多いため、コマンドの引数では渡さず、ファイルと標準入力で受け渡す。
+  jq -cnR '
+    [inputs | fromjson? | objects] as $lines
+    | ([$lines[]
+        | select(.type == "assistant")
+        | .message.content? | arrays | .[] | objects
+        | select(.type == "tool_use" and .name == "ExitPlanMode")
+        | .id | strings
+        | {key: ., value: true}] | from_entries) as $calls
+    | $lines[]
+    | select(.type == "user")
+    | select(any(.message.content? | arrays | .[] | objects;
+        .type == "tool_result"
+        and ((has("is_error") | not) or .is_error == false)
+        and ((.tool_use_id | strings) as $id | $calls[$id] // false)))
+    | .toolUseResult | objects | .plan | strings | select(. != "")
+  ' <"$transcript_path" | while IFS= read -r plan_json; do
+    # 判定ログの plan_sha256 と同じく、末尾の改行も含めたバイト列のハッシュを取る。
+    digest=$(printf '%s' "$plan_json" | jq -j '.' | sha256sum) || exit 1
+    digest=${digest%% *}
+    [[ $digest =~ ^[0-9a-f]{64}$ ]] || exit 1
+    printf '{"sha256":"%s","plan":%s}\n' "$digest" "$plan_json" || exit 1
+  done >"$plans" || return 1
+
+  # 節の範囲と「なし」の判定は plan-review.sh と同じ規則にそろえる。節が複数ある計画は、どれが承認の対象か
+  # 決められないため足さない。壊れた判定ログの行は読み飛ばす。
+  jq -nj --slurpfile plans "$plans" --rawfile decisions "$decisions" --arg session_id "$session_id" '
+    def trim: sub("^[ \t\r]+"; "") | sub("[ \t\r]+\\z"; "");
+    def listed_deviation:
+      split("\n") | map(sub("\r\\z"; "")) as $lines
+      | [range(0; $lines | length) | select($lines[.] | trim | test("^#+[ \t]*指示からの逸脱"))] as $heads
+      | select(($heads | length) == 1 and ($lines[$heads[0]] | trim) == "## 指示からの逸脱")
+      | $lines[($heads[0] + 1):] as $rest
+      | ([range(0; $rest | length) | select($rest[.] | test("^#{1,2}([ \t]|\\z)"))] | first // ($rest | length)) as $end
+      | $rest[0:$end]
+      | [range(0; length) as $i | select(.[$i] | trim != "") | $i] as $filled
+      | select(($filled | length) > 0)
+      | .[$filled[0]:($filled[-1] + 1)]
+      | select(length > 1 or (.[0] | trim) != "なし")
+      | join("\n");
+    [$decisions | split("\n")[] | fromjson? | objects | select(.session_id == $session_id)] as $log
+    | [$log[] | select(.verdict == "escalate") | .plan_sha256] as $escalated
+    | [$log[] | select(.verdict == "approve") | .plan_sha256] as $auto_approved
+    | $plans[]
+    | select(.sha256 | IN($escalated[]) and (IN($auto_approved[]) | not))
+    | .plan | listed_deviation
+    | "\n\n## ユーザーが承認した計画の「指示からの逸脱」\n\n" + .
+  '
+}
+
+# 発言も回答も無いとき（空白の判定は plan-review.sh と同じ）は足さない。承認済みの逸脱だけで指示があるように
+# 見えると、plan-review.sh が「照合する指示が無い」として人の判断に回せなくなるため。
+# 途中で失敗したときに書きかけが混ざらないよう、別のファイルに組み立ててから差し替える。
+request_with_deviations="$tmp_dir/request-with-deviations.txt"
+if grep -q -- '[^[:space:]]' "$request_file" \
+  && { cat -- "$request_file" && approved_deviations; } >"$request_with_deviations"; then
+  request_file=$request_with_deviations
+fi
 
 plan_review=${PLAN_REVIEW_SCRIPT:-"$(dirname -- "${BASH_SOURCE[0]}")/plan-review.sh"}
 review_file="$tmp_dir/review.json"

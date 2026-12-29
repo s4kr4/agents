@@ -896,14 +896,21 @@ def tool_result_lines(
     body: Any = "",
     tool_name: str = "AskUserQuestion",
     tool_use_id: str = "repl_ask",
+    tool_input: dict[str, Any] | None = None,
+    is_error: Any = False,
 ) -> list[dict[str, Any]]:
     """ツールの呼び出しと、結果を ``toolUseResult`` に持つ行の 2 行。
 
     ``body`` は tool_result の本文。Claude Code 2.1.347 以降の AskUserQuestion では空のことが多い。
     """
-    tool_use = {"type": "tool_use", "id": tool_use_id, "name": tool_name, "input": {}}
+    tool_use = {
+        "type": "tool_use",
+        "id": tool_use_id,
+        "name": tool_name,
+        "input": tool_input or {},
+    }
     tool_result = _without_absent(
-        {"type": "tool_result", "tool_use_id": tool_use_id, "content": body, "is_error": False}
+        {"type": "tool_result", "tool_use_id": tool_use_id, "content": body, "is_error": is_error}
     )
     return [
         {"type": "assistant", "message": {"role": "assistant", "content": [tool_use]}},
@@ -920,6 +927,62 @@ def tool_result_lines(
 def answers_result(answers: Any, annotations: Any = ABSENT) -> dict[str, Any]:
     """AskUserQuestion の ``toolUseResult``。"""
     return _without_absent({"questions": [], "answers": answers, "annotations": annotations})
+
+
+# 人が承認した計画の逸脱節を元の指示に足すときの見出しに含まれる文字列。
+APPROVED_DEVIATIONS_HEADING = "ユーザーが承認した計画の「指示からの逸脱」"
+
+# 却下された ExitPlanMode の toolUseResult（オブジェクトではなく文字列になる）。
+REJECTED_PLAN_RESULT = "User rejected tool use"
+
+
+def exit_plan_lines(
+    plan: str,
+    *,
+    tool_use_id: str = "toolu_plan",
+    input_has_plan: bool = True,
+    **changes: Any,
+) -> list[dict[str, Any]]:
+    """ExitPlanMode の呼び出しと、``plan`` が承認された結果の 2 行。
+
+    結果の本文には、Claude Code と同じく計画の全文が入る。``changes`` は ``tool_result_lines`` の
+    引数を差し替える（``tool_use_result`` も含む）。
+    """
+    options: dict[str, Any] = {
+        "tool_use_result": {"plan": plan, "isAgent": False, "filePath": "/plans/plan.md"},
+        "body": f"User has approved your plan.\n\n## Approved Plan:\n{plan}",
+        "tool_name": "ExitPlanMode",
+        "tool_input": {"plan": plan} if input_has_plan else {},
+        "is_error": ABSENT,
+        **changes,
+    }
+    return tool_result_lines(options.pop("tool_use_result"), tool_use_id=tool_use_id, **options)
+
+
+def rejected_plan_lines(plan: str, *, tool_use_id: str = "toolu_plan") -> list[dict[str, Any]]:
+    """ExitPlanMode の呼び出しと、``plan`` が却下された結果の 2 行。"""
+    return exit_plan_lines(
+        plan,
+        tool_use_id=tool_use_id,
+        tool_use_result=REJECTED_PLAN_RESULT,
+        body="The user doesn't want to proceed with this tool use.",
+        is_error=True,
+    )
+
+
+def decision_entry(
+    plan: str, verdict: str = "escalate", session_id: str = CLAUDE_SESSION_ID
+) -> dict[str, Any]:
+    """plan-review.sh が判定ログに書く 1 行。"""
+    return {
+        "ts": "2026-12-29T07:51:00Z",
+        "session_id": session_id,
+        "source": "claude",
+        "reviewer": "codex",
+        "verdict": verdict,
+        "reason": "審査役の理由",
+        "plan_sha256": sha256_hex(plan.encode("utf-8")),
+    }
 
 
 def text_block(text: str) -> dict[str, Any]:
@@ -1039,6 +1102,17 @@ class ExitPlanModeHookCase(PlanReviewHarness):
             path.write_bytes(content)
         path.chmod(0o600)
         return path
+
+    def write_decisions(self, *entries: Any, state_dir: Path | None = None) -> Path:
+        """判定ログを ``entries`` だけの内容で置く。文字列の要素はそのまま 1 行になる（壊れた行用）。"""
+        log = (state_dir or self.state_dir) / "decisions.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        rendered = [
+            entry if isinstance(entry, str) else json.dumps(entry, ensure_ascii=False)
+            for entry in entries
+        ]
+        log.write_text("".join(line + "\n" for line in rendered), encoding="utf-8")
+        return log
 
     def assert_approval_records_plan(
         self, plan: str | None = None, session_id: str = CLAUDE_SESSION_ID

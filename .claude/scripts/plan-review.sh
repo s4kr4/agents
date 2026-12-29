@@ -6,8 +6,9 @@
 #                  --session-id <id> --source claude|codex
 #
 # 契約: stdout に 1 行の JSON {"verdict":"approve|revise|escalate","reason":"..."} を出し、常に exit 0。
-# approve は「審査役の CLI が成功し、出力がスキーマに合い、判定が approve で、計画の
-# 「## 指示からの逸脱」節が「なし」だけ」のときに限る（すべて満たしたときだけの許可リスト）。
+# approve は「審査役の CLI が成功し、出力がスキーマに合い、判定が approve で、計画に
+# 「## 指示からの逸脱」節がちょうど 1 つあり、本文が空でない」のときに限る（すべて満たしたときだけの許可リスト）。
+# 逸脱の軽重は審査役が判断するため、節に記載があること自体は判定を変えない。
 # それ以外は revise か escalate で、判定できない場合はどれも escalate（人の承認画面）に倒す。
 # そのため `set -e` は使わず、失敗経路を明示的に処理して exit 0 で終える。
 # stderr には何も出さない（審査役の出力も捕捉し、呼び出し元へ転送しない）。
@@ -242,15 +243,17 @@ tmp_dir=$(mktemp -d) || { tmp_dir=""; escalate "一時ディレクトリを作�
 
 # --- 「指示からの逸脱」節 ---------------------------------------------------
 # none: 節がちょうど 1 つで、本文が空行を除いて「なし」の 1 行だけ
-# listed: 節に「なし」以外の記載がある、または節が複数ある
+# listed: 節がちょうど 1 つで、「なし」以外の記載がある
+# multiple: 節が複数ある
 # missing: 節が無い、見出しの形が違う、本文が空
 # 節の終わりは行頭の # / ## の見出しとする。### 以下は節の本文に含め、記載として扱う。
+# hook-pre-plan-review.sh も同じ規則で節を取り出すため、変えるときは両方をそろえる。
 deviation=$(jq -Rsr '
   def trim: sub("^[ \t\r]+"; "") | sub("[ \t\r]+\\z"; "");
   split("\n") | map(sub("\r\\z"; "")) as $lines
   | [range(0; $lines | length) | select($lines[.] | trim | test("^#+[ \t]*指示からの逸脱"))] as $heads
   | if ($heads | length) == 0 then "missing"
-    elif ($heads | length) > 1 then "listed"
+    elif ($heads | length) > 1 then "multiple"
     elif ($lines[$heads[0]] | trim) != "## 指示からの逸脱" then "missing"
     else
       $lines[($heads[0] + 1):] as $rest
@@ -263,7 +266,7 @@ deviation=$(jq -Rsr '
     end
 ' <"$plan_file") || escalate "計画の「指示からの逸脱」節を解析できません。"
 case "$deviation" in
-  none|listed|missing) ;;
+  none|listed|multiple|missing) ;;
   *) escalate "計画の「指示からの逸脱」節を解析できません。" ;;
 esac
 
@@ -394,11 +397,11 @@ reviewer_reason=$(jq -r '.reason' <"$verdict_file") || escalate "審査役の判
 # --- 最終の判定 -------------------------------------------------------------
 # approve はすべての条件を満たしたときだけ。それ以外は、人の判断が要るもの（escalate）を
 # 作成者に直させるもの（revise）より優先する。
-if [ "$reviewer_verdict" = approve ] && [ "$deviation" = none ]; then
+if [ "$reviewer_verdict" = approve ] && { [ "$deviation" = none ] || [ "$deviation" = listed ]; }; then
   finish approve "$reviewer_reason"
 fi
-if [ "$deviation" = listed ]; then
-  escalate "計画の「指示からの逸脱」節に記載があるため、人の判断に回します。審査役（$reviewer）の判定: $reviewer_verdict。理由: $reviewer_reason"
+if [ "$deviation" = multiple ]; then
+  escalate "計画に「指示からの逸脱」節が複数あり、どれが正しい記載か決められないため、人の判断に回します。審査役（$reviewer）の判定: $reviewer_verdict。理由: $reviewer_reason"
 fi
 if [ "$reviewer_verdict" = escalate ]; then
   escalate "$reviewer_reason"
