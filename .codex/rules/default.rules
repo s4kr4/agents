@@ -1,4 +1,4 @@
-# Claude Code の .claude/settings.json にある permissions.allow / deny の
+# Claude Code の .claude/settings.json にある permissions.allow / deny / ask の
 # Bash ルールを Codex execpolicy へ対応付ける。
 # 複数ルールに一致した場合は forbidden > prompt > allow の順で優先される。
 
@@ -26,14 +26,16 @@ prefix_rule(
     justification = "sudo による権限昇格は禁止されています",
 )
 prefix_rule(pattern = ["nc"], decision = "forbidden")
-prefix_rule(
-    pattern = ["rm"],
-    decision = "forbidden",
-    justification = "rm による削除は禁止されています",
-)
 prefix_rule(pattern = ["psql"], decision = "forbidden")
 prefix_rule(pattern = ["mysql"], decision = "forbidden")
 prefix_rule(pattern = ["mongod"], decision = "forbidden")
 prefix_rule(pattern = ["npx"], decision = "forbidden")
 prefix_rule(pattern = ["git", "reset"], decision = "forbidden")
 prefix_rule(pattern = ["git", "clean"], decision = "forbidden")
+
+# permissions.ask
+prefix_rule(
+    pattern = ["rm"],
+    decision = "prompt",
+    justification = "rm はタスク終了時の後片付けなどに限り、確認のうえで実行します",
+)

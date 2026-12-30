@@ -38,7 +38,6 @@
     "deny": [
       "Bash(sudo *)",
       "Bash(nc *)",
-      "Bash(rm *)",
       "Bash(psql *)",
       "Bash(mysql *)",
       "Bash(mongod *)",
@@ -58,6 +57,7 @@
       "Edit(**/secrets/**)"
     ],
     "ask": [
+      "Bash(rm *)",
       "mcp__hikidashi__forget"
     ],
     "defaultMode": "auto"
