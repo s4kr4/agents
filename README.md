@@ -40,6 +40,10 @@ make deploy
 
 `make deploy` を実行すると、`.claude/` 配下のファイルが `~/.claude/` にシンボリックリンクとして展開されます。skill は 1 つずつリンクされ、`~/.claude/skills` は実ディレクトリになるため、git 管理外のローカル skill も置けます。リポジトリから消えた skill のリンクは、次の `make deploy` で片付けられます。
 
+開発ルールは `.claude/rules/` を Claude Code と Codex の共通の正本として管理します。
+Claude Code は配置先の `~/.claude/rules/` を読み込み、Codex は `.codex/AGENTS.md` の参照表に従って同じファイルを読みます。
+ルール本文は `.claude/rules/` で編集し、ルールの追加や適用条件の変更時は `.codex/AGENTS.md` の参照表も更新します。
+
 Codex の `config.toml` と `rules/default.rules` は初期設定例で、`make deploy` では配置しません。
 新しい端末では `~/.codex/` へ手でコピーし、端末ごとに調整します。
 リンクにしないのは、Codex が承認したコマンドやプロジェクトの信頼設定をこの2ファイルへ書き込むためです。
